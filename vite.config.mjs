@@ -1,8 +1,14 @@
+import { webcrypto } from 'node:crypto';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import mdx from '@mdx-js/rollup';
 import remarkGfm from 'remark-gfm';
 import { VitePWA } from 'vite-plugin-pwa';
+
+// Node 18 lacks globalThis.crypto, which workbox-build -> serialize-javascript@7 expects.
+if (!globalThis.crypto) {
+  globalThis.crypto = webcrypto;
+}
 
 export default defineConfig({
   plugins: [
