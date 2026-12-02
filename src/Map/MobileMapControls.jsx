@@ -10,6 +10,7 @@ import {
 } from "@radix-ui/react-icons";
 import MapGeocoder from "./MapGeocoder";
 import layers from "../data/layers";
+import { suppressNextGhostClick } from "../lib/touchGhostClick.mjs";
 
 const BASEMAP_OPTIONS = [
   { value: "streets", label: "Streets" },
@@ -121,7 +122,14 @@ const MobileMapControls = ({
               <span>{activeBasemapObj.label}</span>
             </span>
           </Select.Trigger>
-          <Select.Content position="popper" sideOffset={6}>
+          <Select.Content
+            position="popper"
+            sideOffset={6}
+            onPointerUp={suppressNextGhostClick}
+            onPointerDownOutside={(e) =>
+              suppressNextGhostClick(e.detail?.originalEvent)
+            }
+          >
             {BASEMAP_OPTIONS.map((opt) => (
               <Select.Item key={opt.value} value={opt.value}>
                 {opt.label}
@@ -154,7 +162,14 @@ const MobileMapControls = ({
               <span>{activeModeObj.shortLabel}</span>
             </span>
           </Select.Trigger>
-          <Select.Content position="popper" sideOffset={6}>
+          <Select.Content
+            position="popper"
+            sideOffset={6}
+            onPointerUp={suppressNextGhostClick}
+            onPointerDownOutside={(e) =>
+              suppressNextGhostClick(e.detail?.originalEvent)
+            }
+          >
             {MODE_OPTIONS.map((opt) => (
               <Select.Item key={opt.value} value={opt.value}>
                 {opt.label}
@@ -200,7 +215,14 @@ const MobileMapControls = ({
                   <span>{formatDate(shownDate)}</span>
                 </span>
               </Select.Trigger>
-              <Select.Content position="popper" sideOffset={6}>
+              <Select.Content
+                position="popper"
+                sideOffset={6}
+                onPointerUp={suppressNextGhostClick}
+                onPointerDownOutside={(e) =>
+                  suppressNextGhostClick(e.detail?.originalEvent)
+                }
+              >
                 <Select.Item value="latest">
                   Latest ({formatDate(captureDates[0])})
                 </Select.Item>

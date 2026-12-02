@@ -17,6 +17,7 @@ import "mapillary-js/dist/mapillary.css";
 import moment from "moment";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import _ from "underscore";
+import { suppressNextGhostClick } from "../lib/touchGhostClick.mjs";
 
 /**
  * Wrap a value on the interval [min, max].
@@ -558,7 +559,13 @@ const Mapillary = ({
                     variant="ghost"
                     className="!text-white !text-xs !font-medium !h-6 !px-1 !cursor-pointer"
                   />
-                  <Select.Content position="popper">
+                  <Select.Content
+                    position="popper"
+                    onPointerUp={suppressNextGhostClick}
+                    onPointerDownOutside={(e) =>
+                      suppressNextGhostClick(e.detail?.originalEvent)
+                    }
+                  >
                     {sequenceImages.map((image) => (
                       <Select.Item
                         value={image.properties.sequence_id}
@@ -683,7 +690,13 @@ const Mapillary = ({
                     variant="ghost"
                     className="!text-white !text-xs !font-medium !h-6 !px-1"
                   />
-                  <Select.Content position="popper">
+                  <Select.Content
+                    position="popper"
+                    onPointerUp={suppressNextGhostClick}
+                    onPointerDownOutside={(e) =>
+                      suppressNextGhostClick(e.detail?.originalEvent)
+                    }
+                  >
                     {sequenceImages.map((image) => (
                       <Select.Item
                         value={image.properties.sequence_id}

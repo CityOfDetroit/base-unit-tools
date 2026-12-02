@@ -98,6 +98,7 @@ const MapComponent = ({
   const mobileSheetOpenRef = useRef(mobileSheetOpen);
   mobileSheetOpenRef.current = mobileSheetOpen;
   const lastFollowedImageIdRef = useRef(null);
+  const lastPointerDownOnCanvasRef = useRef(false);
   const { token, isCityEmployee } = useAuth();
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -244,6 +245,12 @@ const MapComponent = ({
       map.addControl(geolocate, "top-right");
  
       map.on("click", (e) => {
+        // Ignore ghost clicks from overlays (e.g. mobile Radix Select unmounting on pointerup
+        // before the browser dispatches its synthetic click onto the map canvas underneath).
+        if (e.originalEvent?.isTrusted && !lastPointerDownOnCanvasRef.current) {
+          return;
+        }
+
         // When Street View points are toggled on, clicking a dot jumps the camera there
         if (
           streetviewRef.current &&
@@ -771,6 +778,20 @@ const MapComponent = ({
       mapInstance.current.resize();
     }
   }, [mapLoaded, streetview, isMobile]);
+
+  // Track whether the active pointer/touch gesture started on the MapLibre canvas
+  useEffect(() => {
+    const onPointerOrTouchStart = (evt) => {
+      const canvas = mapInstance.current?.getCanvas?.();
+      lastPointerDownOnCanvasRef.current = Boolean(canvas && evt.target === canvas);
+    };
+    window.addEventListener("pointerdown", onPointerOrTouchStart, true);
+    window.addEventListener("touchstart", onPointerOrTouchStart, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerOrTouchStart, true);
+      window.removeEventListener("touchstart", onPointerOrTouchStart, true);
+    };
+  }, []);
 
   // Keep MapLibre canvas sized properly across container resizes (split view, orientation changes, desktop splitter)
   useEffect(() => {
