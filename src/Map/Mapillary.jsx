@@ -1,67 +1,91 @@
-import { Card, Flex, RadioGroup, Select, Separator, Text } from "@radix-ui/themes";
-import { CalendarIcon, CameraIcon, ExternalLinkIcon } from "@radix-ui/react-icons";
+import { Select, Tooltip } from "@radix-ui/themes";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Cross2Icon,
+  Crosshair2Icon,
+  DotsHorizontalIcon,
+  ExternalLinkIcon,
+  MinusIcon,
+  PlusIcon,
+} from "@radix-ui/react-icons";
 import bearing from "@turf/bearing";
 import centroid from "@turf/centroid";
 import distance from "@turf/distance";
 import { SimpleMarker, Viewer } from "mapillary-js";
 import "mapillary-js/dist/mapillary.css";
 import moment from "moment";
-import React, { useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import _ from "underscore";
+import { suppressNextGhostClick } from "../lib/touchGhostClick.mjs";
 
 /**
  * Wrap a value on the interval [min, max].
  */
 function wrap(value, min, max) {
-  var interval = max - min;
-
-  while (value > max || value < min) {
-    if (value > max) {
-      value = value - interval;
-    } else if (value < min) {
-      value = value + interval;
+  const interval = max - min;
+  let v = value;
+  while (v > max || v < min) {
+    if (v > max) {
+      v -= interval;
+    } else if (v < min) {
+      v += interval;
     }
   }
-
-  return value;
+  return v;
 }
 
 /**
- * Convert a desired bearing to a basic X image coordinate for
- * a specific node bearing.
- *
- * Works only for a full 360 panorama.
+ * Convert a desired bearing to a basic X image coordinate for a 360 panorama.
  */
 function bearingToBasic(desiredBearing, nodeBearing) {
-  // 1. Take difference of desired bearing and node bearing in degrees.
-  // 2. Scale to basic coordinates.
-  // 3. Add 0.5 because node bearing corresponds to the center
-  //    of the image. See
-  //    https://mapillary.github.io/mapillary-js/classes/viewer.html
-  //    for explanation of the basic coordinate system of an image.
-  var basic = (desiredBearing - nodeBearing) / 360 + 0.5;
-
-  // Wrap to a valid basic coordinate (on the [0, 1] interval).
-  // Needed when difference between desired bearing and node
-  // bearing is more than 180 degrees.
+  const basic = (desiredBearing - nodeBearing) / 360 + 0.5;
   return wrap(basic, 0, 1);
 }
 
 /**
- * Function to set the mapillary viewer's center by computing bearing
+ * Safely read image coordinates [lng, lat] from a Mapillary v4 Image instance.
  */
-function computeBearing(node, start, end) {
-  var nodeBearing = node.computedCompassAngle || node.properties.compass_angle; // Computed node compass angle (equivalent
-  // to bearing) is used by mjs when placing
-  // the node in 3D space.
+function getImageCoords(image) {
+  if (!image) return null;
+  if (
+    image.lngLat &&
+    Number.isFinite(image.lngLat.lng) &&
+    Number.isFinite(image.lngLat.lat)
+  ) {
+    return [image.lngLat.lng, image.lngLat.lat];
+  }
+  const coreGeom = image._core?.geometry;
+  if (Array.isArray(coreGeom?.coordinates)) {
+    return coreGeom.coordinates;
+  }
+  if (Number.isFinite(coreGeom?.lng) && Number.isFinite(coreGeom?.lat)) {
+    return [coreGeom.lng, coreGeom.lat];
+  }
+  return null;
+}
 
-  // compute this with @turf/bearing
-  var desiredBearing = bearing(start, end); // Your desired bearing.
-  var basicX = bearingToBasic(desiredBearing, nodeBearing);
-  var basicY = 0.45; // tilt slightly up
+/**
+ * Compute Mapillary basic [x, y] center to look from `start` toward `end`.
+ */
+function computeLookCenter(image, start, end) {
+  const nodeBearing =
+    image?.computedCompassAngle ??
+    image?.compassAngle ??
+    image?.properties?.compass_angle;
+  if (!Number.isFinite(nodeBearing) || !start || !end) return null;
 
-  var center = [basicX, basicY];
-  return center;
+  const desiredBearing = bearing(start, end);
+  const basicX = bearingToBasic(desiredBearing, nodeBearing);
+  return [basicX, 0.46];
+}
+
+function getCapturedAt(image) {
+  return image?.capturedAt ?? image?._spatial?.captured_at ?? null;
+}
+
+function getSequenceId(image) {
+  return image?.sequenceId ?? image?._core?.sequence?.id ?? null;
 }
 
 const Mapillary = ({
@@ -69,28 +93,56 @@ const Mapillary = ({
   feature,
   viewerImage,
   setViewerImage,
-  setViewerBearing,
+  cameraPoseBus,
+  requestedMapImage,
+  mapCenterRef,
+  showSvPoints = false,
+  onToggleShowSvPoints,
+  onCenterMapOnCamera,
   targetStreetviewDate,
   onDateChange,
+  compact = false,
+  onClose,
 }) => {
-  let [sequenceImages, setSequenceImages] = useState([]);
+  const [sequenceImages, setSequenceImages] = useState([]);
+  const [selectedImage, setSelectedImage] = useState(null);
+  const [lastFeatureId, setLastFeatureId] = useState(null);
+  const [viewer, setViewer] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [paneWidth, setPaneWidth] = useState(900);
 
-  let [selectedImage, setSelectedImage] = useState(null);
+  const mlyViewerRef = useRef(null);
+  const viewerRef = useRef(null);
+  const featureRef = useRef(feature);
+  const currentImageRef = useRef(null);
+  const latestPoseRef = useRef(null);
+  const moveSeqRef = useRef(0);
+  const zoomTweenRef = useRef(null);
 
-  let [lastFeatureId, setLastFeatureId] = useState(null);
+  // Direct DOM refs for zoom button disabled state (zero React re-renders during zoom)
+  const zoomOutBtnRef = useRef(null);
+  const zoomInBtnRef = useRef(null);
 
-  let [viewer, setViewer] = useState(null);
+  featureRef.current = feature;
 
-  let [loading, setLoading] = useState(false);
+  const updateZoomButtons = useCallback((pose) => {
+    if (!pose || !Number.isFinite(pose.zoom)) return;
+    if (zoomOutBtnRef.current) {
+      zoomOutBtnRef.current.disabled = pose.zoom <= 0.02;
+    }
+    if (zoomInBtnRef.current) {
+      zoomInBtnRef.current.disabled = pose.zoom >= 2.98;
+    }
+  }, []);
 
-  let [center, setCenter] = useState(null);
-
-  let mlyViewerRef = useRef(null);
-
+  // Initialize Mapillary viewer & 60fps camera pose/FOV pipeline
   useEffect(() => {
-    const viewer = new Viewer({
+    if (!mlyViewerRef.current) return;
+
+    const containerEl = mlyViewerRef.current;
+    const mly = new Viewer({
       accessToken: "MLY|4690399437648324|de87555bb6015affa20c3df794ebab15",
-      container: mlyViewerRef.current,
+      container: containerEl,
       component: {
         marker: true,
         bearing: false,
@@ -99,58 +151,141 @@ const Mapillary = ({
         sequence: false,
         cache: true,
         direction: true,
+        zoom: false,
       },
       imageId: null,
-    }, [mlyViewerRef]);
-
-    viewer.deactivateCover();
-
-    viewer.on("nodechanged", (node) => {
-      let center = computeBearing(
-        node,
-        feature.geometry.coordinates,
-        selectedImage.geometry.coordinates
-      );
-      viewer.setCenter(center);
     });
 
-    viewer.on("image", (image) => {
-      setViewerImage(image);
-      image.target.getBearing().then((d) => setViewerBearing(d));
+    mly.deactivateCover();
+    viewerRef.current = mly;
+
+    let disposed = false;
+    let rafId = null;
+    let poseSeq = 0;
+
+    const readAndEmitPose = () => {
+      rafId = null;
+      if (disposed) return;
+      const seq = ++poseSeq;
+
+      Promise.all([
+        mly.getPointOfView().catch(() => null),
+        mly.getFieldOfView().catch(() => null),
+        mly.getPosition().catch(() => null),
+        mly.getZoom().catch(() => null),
+      ]).then(([pov, vFov, pos, zoom]) => {
+        if (disposed || seq !== poseSeq) return;
+
+        const img = currentImageRef.current;
+        const fallbackCoords = getImageCoords(img);
+        const lng =
+          pos && Number.isFinite(pos.lng) ? pos.lng : fallbackCoords?.[0];
+        const lat =
+          pos && Number.isFinite(pos.lat) ? pos.lat : fallbackCoords?.[1];
+
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+
+        const width = containerEl.clientWidth || 16;
+        const height = containerEl.clientHeight || 9;
+        const aspect = height > 0 ? width / height : 16 / 9;
+
+        const safeVFov = Number.isFinite(vFov) && vFov > 0 ? vFov : 55;
+        const vFovRad = (safeVFov * Math.PI) / 180;
+        const hFov = Math.min(
+          170,
+          Math.max(8, (2 * Math.atan(aspect * Math.tan(vFovRad / 2)) * 180) / Math.PI)
+        );
+
+        const pose = {
+          lng,
+          lat,
+          bearing: Number.isFinite(pov?.bearing) ? pov.bearing : 0,
+          tilt: Number.isFinite(pov?.tilt) ? pov.tilt : 0,
+          vFov: safeVFov,
+          hFov,
+          zoom: Number.isFinite(zoom) ? zoom : 0,
+          imageId: img?.id ? String(img.id) : null,
+        };
+
+        latestPoseRef.current = pose;
+        updateZoomButtons(pose);
+        cameraPoseBus?.emit(pose);
+      });
+    };
+
+    const schedulePoseEmit = () => {
+      if (disposed || rafId !== null) return;
+      rafId = requestAnimationFrame(readAndEmitPose);
+    };
+
+    mly.on("image", (event) => {
+      currentImageRef.current = event.image;
+      setViewerImage(event);
+      schedulePoseEmit();
     });
 
-    viewer.on("imageclick", (image) => {
-      setSelectedImage(image);
-    });
+    mly.on("pov", schedulePoseEmit);
+    mly.on("fov", schedulePoseEmit);
+    mly.on("position", schedulePoseEmit);
 
-    viewer.on("dblclick", (image) => {
-      viewer.moveTo(image.key, { transition: 0.1 });
-    });
+    setViewer(mly);
 
-    viewer.on("pov", function (e) {
-      e.target.getBearing().then((d) => setViewerBearing(d));
-    });
+    let observer;
+    if (typeof ResizeObserver !== "undefined") {
+      setPaneWidth(containerEl.clientWidth || 900);
+      observer = new ResizeObserver((entries) => {
+        if (disposed) return;
+        const nextWidth = Math.round(
+          entries?.[0]?.contentRect?.width ?? containerEl.clientWidth ?? 900
+        );
+        if (nextWidth > 0) {
+          setPaneWidth((prev) => (Math.abs(prev - nextWidth) >= 4 ? nextWidth : prev));
+        }
+        mly.resize();
+        schedulePoseEmit();
+      });
+      observer.observe(containerEl);
+    }
 
-    setViewer(viewer);
-  }, []);
+    return () => {
+      disposed = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (zoomTweenRef.current !== null) {
+        cancelAnimationFrame(zoomTweenRef.current);
+        zoomTweenRef.current = null;
+      }
+      observer?.disconnect();
+      viewerRef.current = null;
+      currentImageRef.current = null;
+      cameraPoseBus?.emit(null);
+      mly.remove();
+      setViewer(null);
+    };
+  }, [cameraPoseBus, setViewerImage, updateZoomButtons]);
 
-  // Add marker only when feature changes, not on every date switch
+  // Sync zoom button state as soon as the HUD mounts or switches layout
   useEffect(() => {
-    if (viewer && feature) {
-      let coords = centroid(feature).geometry.coordinates;
-      let markerComponent = viewer.getComponent("marker");
+    if (viewerImage && latestPoseRef.current) {
+      updateZoomButtons(latestPoseRef.current);
+    }
+  }, [viewerImage, compact, updateZoomButtons]);
 
-      // Remove existing marker before adding new one
-      markerComponent.remove(["default-id"]);
+  // Add/update the gold feature marker inside Mapillary 3D space when the feature changes
+  useEffect(() => {
+    if (!viewer) return;
+    const markerComponent = viewer.getComponent("marker");
+    markerComponent.remove(["default-id"]);
 
-      let defaultMarker = new SimpleMarker(
+    if (feature) {
+      const coords = centroid(feature).geometry.coordinates;
+      const defaultMarker = new SimpleMarker(
         "default-id",
         { lat: coords[1], lng: coords[0] },
         {
           ballColor: "#feb70d",
-          ballOpacity: 0.45,
+          ballOpacity: 0.5,
           color: "#feb70d",
-          opacity: 0.25,
+          opacity: 0.28,
           interactive: false,
           radius: 2.5,
         }
@@ -159,254 +294,471 @@ const Mapillary = ({
     }
   }, [feature, viewer]);
 
-  // Handle image navigation separately
-  useEffect(() => {
-    if (viewer && selectedImage) {
-      viewer
-        .moveTo(selectedImage.properties.id, { transition: 0.1 })
-        .then((i) => {
-          let imageCoords = i._core.geometry.coordinates
-            ? i._core.geometry.coordinates
-            : [i._core.geometry.lng, i._core.geometry.lat];
-          let featureCentroid = centroid(feature).geometry.coordinates;
-          let center = computeBearing(i, imageCoords, featureCentroid);
-          setCenter(center);
-          viewer.setCenter(center);
-        });
+  // Aim viewer camera toward the currently selected feature
+  const aimAtFeature = useCallback((img, targetFeature) => {
+    const mly = viewerRef.current;
+    if (!mly || !img || !targetFeature) return;
+    const imageCoords = getImageCoords(img);
+    const featureCentroid = centroid(targetFeature)?.geometry?.coordinates;
+    const lookCenter = computeLookCenter(img, imageCoords, featureCentroid);
+    if (lookCenter) {
+      mly.setCenter(lookCenter);
     }
-  }, [selectedImage, viewer]);
+  }, []);
 
-  useEffect(() => {
-    if (feature) {
-      setLoading(true);
+  // Move to a specific image ID cleanly (canceling stale async look-center callbacks)
+  const navigateToImageId = useCallback(
+    (imageId, { aimFeature = true, resetZoom = false } = {}) => {
+      const mly = viewerRef.current;
+      if (!mly || !imageId) return;
+      const seq = ++moveSeqRef.current;
 
-      let images = svImages;
-
-      // attach distance from the feature
-      images.forEach((image) => {
-        image.properties.distance = distance(centroid(feature), image.geometry);
-      });
-
-      // filter images within 0.04 degrees (not very scientific)
-      let far = images.filter((image) => image.properties.distance < 0.08);
-      let near = images.filter((image) => image.properties.distance < 0.04);
-      if (near.length > 0) {
-        images = near;
-      } else {
-        images = far;
-      }
-
-      // sort by distance
-      images = _.sortBy(images, (image) => image.properties.distance);
-
-      // unique by properties.sequence_id
-      images = _.uniq(images, (image) => image.properties.sequence_id);
-
-      // sort by captured_at
-      images = _.sortBy(
-        images,
-        (image) => image.properties.captured_at
-      ).reverse();
-
-      // unique by capture date
-      images = _.uniq(images, (image) =>
-        moment(image.properties.captured_at).format("YYYY-MM-DD")
-      );
-
-      setSequenceImages(images);
-
-      // Get a stable feature identifier
-      const featureId = feature?.id || feature?.properties?.id || JSON.stringify(feature?.geometry?.coordinates);
-      const featureChanged = featureId !== lastFeatureId;
-
-      // Only change selected image if:
-      // 1. The feature changed (user clicked a new feature), OR
-      // 2. There's no current selection, OR
-      // 3. The current selection is no longer in the filtered images
-      const currentStillValid = selectedImage && images.some(
-        (img) => img.properties.sequence_id === selectedImage.properties?.sequence_id
-      );
-      if (featureChanged || !currentStillValid) {
-        if (images.length > 0) {
-          let imageToSelect = images[0]; // default to most recent
-
-          // If targetStreetviewDate provided, find nearest date
-          if (targetStreetviewDate) {
-            const targetMoment = moment(targetStreetviewDate, "YYYYMMDD");
-            if (targetMoment.isValid()) {
-              imageToSelect = _.min(images, (img) =>
-                Math.abs(moment(img.properties.captured_at).diff(targetMoment))
-              );
-            }
+      mly
+        .moveTo(String(imageId))
+        .then((img) => {
+          if (seq !== moveSeqRef.current) return;
+          currentImageRef.current = img;
+          if (resetZoom) {
+            mly.setZoom(0);
           }
+          if (aimFeature && featureRef.current) {
+            aimAtFeature(img, featureRef.current);
+          }
+        })
+        .catch(() => {
+          // Ignore CancelMapillaryError when rapid switching supersedes an in-flight moveTo
+        });
+    },
+    [aimAtFeature]
+  );
 
-          setSelectedImage(imageToSelect);
-        }
-        setLastFeatureId(featureId);
-      }
-
-      setLoading(false);
+  // Navigate when selectedImage changes (feature switch or capture date change)
+  useEffect(() => {
+    if (viewer && selectedImage?.properties?.id) {
+      navigateToImageId(selectedImage.properties.id, { aimFeature: true });
     }
+  }, [selectedImage, viewer, navigateToImageId]);
+
+  // Jump directly to a Mapillary coverage dot clicked on the map
+  useEffect(() => {
+    if (!viewer || !requestedMapImage?.feature?.properties?.id) return;
+    const dotFeature = requestedMapImage.feature;
+    navigateToImageId(dotFeature.properties.id, { aimFeature: Boolean(featureRef.current) });
+    if (onDateChange && dotFeature.properties.captured_at) {
+      onDateChange(moment(dotFeature.properties.captured_at).format("YYYYMMDD"));
+    }
+  }, [requestedMapImage, viewer, navigateToImageId]);
+
+  // Filter nearby panoramas by capture date when svImages or feature changes
+  useEffect(() => {
+    const anchorCoords = feature
+      ? centroid(feature).geometry.coordinates
+      : mapCenterRef?.current;
+
+    if (!anchorCoords || !svImages || svImages.length === 0) {
+      if (!svImages || svImages.length === 0) {
+        setSequenceImages([]);
+      }
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const anchorPoint = { type: "Point", coordinates: anchorCoords };
+
+    const withDist = svImages
+      .filter((img) => img?.geometry?.coordinates)
+      .map((img) => ({
+        image: img,
+        dist: distance(anchorPoint, img.geometry),
+      }));
+
+    const near = withDist.filter((d) => d.dist < 0.04);
+    const far = withDist.filter((d) => d.dist < 0.08);
+    let pool = near.length > 0 ? near : far.length > 0 ? far : withDist;
+
+    // Sort closest first, deduplicate by sequence, then newest capture date first
+    pool = _.sortBy(pool, (d) => d.dist).map((d) => d.image);
+    pool = _.uniq(pool, (img) => img.properties.sequence_id);
+    pool = _.sortBy(pool, (img) => img.properties.captured_at).reverse();
+    pool = _.uniq(pool, (img) =>
+      moment(img.properties.captured_at).format("YYYY-MM-DD")
+    );
+
+    setSequenceImages(pool);
+
+    const featureId = feature
+      ? feature?.id ||
+        feature?.properties?.id ||
+        JSON.stringify(feature?.geometry?.coordinates)
+      : "__map_center__";
+    const featureChanged = featureId !== lastFeatureId;
+    const hasLoadedImage = Boolean(currentImageRef.current);
+
+    if (featureChanged || !hasLoadedImage) {
+      if (pool.length > 0) {
+        let imageToSelect = pool[0];
+        if (targetStreetviewDate) {
+          const targetMoment = moment(targetStreetviewDate, "YYYYMMDD");
+          if (targetMoment.isValid()) {
+            imageToSelect = _.min(pool, (img) =>
+              Math.abs(moment(img.properties.captured_at).diff(targetMoment))
+            );
+          }
+        }
+        setSelectedImage(imageToSelect);
+      }
+      setLastFeatureId(featureId);
+    }
+
+    setLoading(false);
   }, [svImages, feature]);
 
-  let url;
+  // Smoothly animate Mapillary zoom level for +/-/reset buttons
+  const animateZoomTo = useCallback((targetZoom) => {
+    const mly = viewerRef.current;
+    if (!mly) return;
 
-  if (selectedImage && center) {
-    url = `https://www.mapillary.com/app/?lat=${selectedImage._geometry.coordinates[1]}&lng=${selectedImage._geometry.coordinates[0]}&z=18&pKey=${selectedImage.properties.id}&focus=photo&x=${center[0]}&y=${center[1]}`;
-  }
+    if (zoomTweenRef.current !== null) {
+      cancelAnimationFrame(zoomTweenRef.current);
+      zoomTweenRef.current = null;
+    }
+
+    const clampedTarget = Math.min(3, Math.max(0, targetZoom));
+    const startZoom = Number.isFinite(latestPoseRef.current?.zoom)
+      ? latestPoseRef.current.zoom
+      : 0;
+    const duration = 160;
+    const startTime = performance.now();
+
+    const step = (now) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      mly.setZoom(startZoom + (clampedTarget - startZoom) * eased);
+      if (t < 1) {
+        zoomTweenRef.current = requestAnimationFrame(step);
+      } else {
+        zoomTweenRef.current = null;
+      }
+    };
+
+    zoomTweenRef.current = requestAnimationFrame(step);
+  }, []);
+
+  const handleZoomDelta = (delta) => {
+    const current = Number.isFinite(latestPoseRef.current?.zoom)
+      ? latestPoseRef.current.zoom
+      : 0;
+    animateZoomTo(current + delta);
+  };
+
+  const handleSelectDateBySequence = (seqId) => {
+    const newImage = sequenceImages.find(
+      (img) => img.properties.sequence_id === seqId
+    );
+    if (!newImage) return;
+    setSelectedImage(newImage);
+    if (onDateChange) {
+      onDateChange(moment(newImage.properties.captured_at).format("YYYYMMDD"));
+    }
+  };
+
+  const handleOpenInMapillary = () => {
+    const img = currentImageRef.current || viewerImage?.image;
+    const pose = latestPoseRef.current;
+    const imgId = img?.id || selectedImage?.properties?.id;
+    const coords =
+      pose && Number.isFinite(pose.lng) && Number.isFinite(pose.lat)
+        ? [pose.lng, pose.lat]
+        : getImageCoords(img) || selectedImage?.geometry?.coordinates;
+
+    if (!imgId || !coords) return;
+
+    const base = `https://www.mapillary.com/app/?lat=${coords[1]}&lng=${coords[0]}&z=18&pKey=${imgId}&focus=photo`;
+    const nodeBearing = img?.computedCompassAngle ?? img?.compassAngle;
+    const xParam =
+      Number.isFinite(pose?.bearing) && Number.isFinite(nodeBearing)
+        ? `&x=${bearingToBasic(pose.bearing, nodeBearing).toFixed(4)}&y=0.5`
+        : "";
+    window.open(`${base}${xParam}`, "_blank", "noopener,noreferrer");
+  };
+
+  const activeSequenceId = getSequenceId(viewerImage?.image);
+  const activeCapturedAt = getCapturedAt(viewerImage?.image);
+  const currentDateIdx = sequenceImages.findIndex(
+    (img) => img.properties.sequence_id === activeSequenceId
+  );
+  // sequenceImages is newest-first: index + 1 is older, index - 1 is newer
+  const canStepOlder =
+    currentDateIdx >= 0 && currentDateIdx < sequenceImages.length - 1;
+  const canStepNewer = currentDateIdx > 0;
 
   return (
-    <Flex
-      className="h-auto sm:h-[450px] lg:h-[500px] xl:h-[550px] flex-col sm:flex-row"
-      p={"2"}
-      gap={"2"}
-      gridArea={"streetview"}
-    >
+    <div className="relative w-full h-full bg-gray-950 overflow-hidden select-none">
+      {/* Keep viewer DOM node mounted in the exact same slot across layout changes */}
+      <div className="w-full h-full" id="mly-viewer" ref={mlyViewerRef} />
+
+      {/* Subtle edge vignette so floating glass HUD stays readable over bright skies/snow */}
       <div
-        className="w-full sm:w-2/3 lg:w-3/4 rounded-lg overflow-hidden min-h-72 shadow-sm"
-        id="mly-viewer"
-        ref={mlyViewerRef}
-      ></div>
+        className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/45 to-transparent"
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/45 to-transparent"
+        aria-hidden="true"
+      />
 
-      <Card size={"1"} className="w-full sm:w-1/3 lg:w-1/4 sm:h-full">
-        <Flex direction="column" gap="3" className="h-full">
-          {/* Loading state */}
-          {loading && (
-            <Text size="1" color="gray">Loading imagery...</Text>
-          )}
+      {/* Empty / loading state */}
+      {(loading || (svImages.length === 0 && !viewerImage)) && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-4 z-10">
+          <div className="px-4 py-2.5 rounded-xl bg-gray-950/80 backdrop-blur-md border border-white/10 text-white text-center shadow-lg">
+            <p className="text-xs font-medium py-0">
+              {loading ? "Loading street imagery..." : "No nearby street imagery"}
+            </p>
+            {!loading && (
+              <p className="text-[11px] text-gray-300 py-0 mt-0.5">
+                Zoom in or pan the map to load street imagery
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
-          {/* No images state */}
-          {svImages.length === 0 && !loading && (
-            <Flex direction="column" gap="1" className="py-2">
-              <Text size="2" color="gray">No nearby images found</Text>
-              <Text size="1" color="gray">Zoom in on the map to load street imagery.</Text>
-            </Flex>
-          )}
+      {/* TOP HUD BAR */}
+      <div className="absolute top-2.5 inset-x-2.5 z-10 flex items-center justify-between gap-2 pointer-events-none">
+        {/* Top-left: Date timeline stepper & selector (desktop) */}
+        {!compact && viewerImage ? (
+          <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full bg-gray-950/75 backdrop-blur-md border border-white/15 text-white px-1.5 py-1 shadow-md">
+            {sequenceImages.length > 1 && (
+              <Tooltip content="Older capture">
+                <button
+                  type="button"
+                  disabled={!canStepOlder}
+                  onClick={() =>
+                    canStepOlder &&
+                    handleSelectDateBySequence(
+                      sequenceImages[currentDateIdx + 1].properties.sequence_id
+                    )
+                  }
+                  aria-label="Older street imagery date"
+                  className="p-1 rounded-full text-white/85 hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <ChevronLeftIcon width="14" height="14" />
+                </button>
+              </Tooltip>
+            )}
 
-          {/* Mobile: horizontal layout for current image + date selector */}
-          {viewerImage && (
-            <div className="block sm:hidden">
-            <Flex direction="row" gap="3" align="start">
-              <Flex direction="column" gap="1" className="flex-1">
-                <Flex align="center" gap="2">
-                  <CameraIcon width="14" height="14" color="gray" />
-                  <Text size="1" color="gray">Current image</Text>
-                </Flex>
-                <Text size="3" weight="bold">
-                  {moment(viewerImage.image._spatial.captured_at).format("MMM D, YYYY")}
-                </Text>
-              </Flex>
-              {sequenceImages?.length > 1 && !loading && (
-                <Flex direction="column" gap="1" className="flex-1">
-                  <Flex align="center" gap="2">
-                    <CalendarIcon width="14" height="14" color="gray" />
-                    <Text size="1" color="gray">
-                      {sequenceImages.length} dates
-                    </Text>
-                  </Flex>
-                  <Select.Root
-                    value={viewerImage?.image._core?.sequence?.id}
-                    onValueChange={(value) => {
-                      const newImage = sequenceImages.find(
-                        (image) => image.properties.sequence_id === value
-                      );
-                      setSelectedImage(newImage);
-                      if (onDateChange && newImage) {
-                        onDateChange(moment(newImage.properties.captured_at).format("YYYYMMDD"));
-                      }
-                    }}
+            <div className="inline-flex items-center px-1.5">
+              {sequenceImages.length > 1 && !loading ? (
+                <Select.Root
+                  size="1"
+                  value={activeSequenceId || ""}
+                  onValueChange={handleSelectDateBySequence}
+                >
+                  <Select.Trigger
+                    variant="ghost"
+                    className="!text-white !text-xs !font-medium !h-6 !px-1 !cursor-pointer"
+                  />
+                  <Select.Content
+                    position="popper"
+                    onPointerUp={suppressNextGhostClick}
+                    onPointerDownOutside={(e) =>
+                      suppressNextGhostClick(e.detail?.originalEvent)
+                    }
                   >
-                    <Select.Trigger className="w-full" />
-                    <Select.Content>
-                      {sequenceImages.map((image) => (
-                        <Select.Item
-                          value={image.properties.sequence_id}
-                          key={image.properties.sequence_id}
-                        >
-                          {moment(image.properties.captured_at).format("MMM D, YYYY")}
-                        </Select.Item>
-                      ))}
-                    </Select.Content>
-                  </Select.Root>
-                </Flex>
-              )}
-            </Flex>
-            </div>
-          )}
-
-          {/* Desktop: vertical layout */}
-          {viewerImage && (
-            <div className="hidden sm:flex sm:flex-1 sm:min-h-0">
-            <Flex direction="column" gap="3" className="flex-1 min-h-0">
-              <Flex direction="column" gap="1">
-                <Flex align="center" gap="2">
-                  <CameraIcon width="14" height="14" color="gray" />
-                  <Text size="1" color="gray">Current image</Text>
-                </Flex>
-                <Text size="4" weight="bold">
-                  {moment(viewerImage.image._spatial.captured_at).format("MMM D, YYYY")}
-                </Text>
-              </Flex>
-
-              {sequenceImages?.length > 1 && !loading && (
-                <>
-                  <Separator size="4" />
-                  <Flex direction="column" gap="2" className="flex-1 min-h-0">
-                    <Flex align="center" gap="2">
-                      <CalendarIcon width="14" height="14" color="gray" />
-                      <Text size="1" color="gray">
-                        {sequenceImages.length} dates available
-                      </Text>
-                    </Flex>
-                    <div className="flex-1 min-h-0 overflow-y-auto w-full">
-                      <RadioGroup.Root
-                        onValueChange={(value) => {
-                          const newImage = sequenceImages.find(
-                            (image) => image.properties.sequence_id === value
-                          );
-                          setSelectedImage(newImage);
-                          if (onDateChange && newImage) {
-                            onDateChange(moment(newImage.properties.captured_at).format("YYYYMMDD"));
-                          }
-                        }}
-                        value={viewerImage?.image._core?.sequence?.id}
-                        className="flex flex-col gap-1 w-full"
+                    {sequenceImages.map((image) => (
+                      <Select.Item
+                        value={image.properties.sequence_id}
+                        key={image.properties.sequence_id}
                       >
-                        {sequenceImages.map((image) => (
-                          <RadioGroup.Item
-                            value={image.properties.sequence_id}
-                            key={image.properties.sequence_id}
-                            size="1"
-                          >
-                            <Text size="1">
-                              {moment(image.properties.captured_at).format("MMM D, YYYY")}
-                            </Text>
-                          </RadioGroup.Item>
-                        ))}
-                      </RadioGroup.Root>
-                    </div>
-                  </Flex>
-                </>
+                        {moment(image.properties.captured_at).format(
+                          "MMM D, YYYY"
+                        )}
+                      </Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select.Root>
+              ) : (
+                <span className="text-xs font-medium px-1">
+                  {activeCapturedAt
+                    ? moment(activeCapturedAt).format("MMM D, YYYY")
+                    : "Street View"}
+                </span>
               )}
-            </Flex>
             </div>
-          )}
 
-          {/* External link */}
-          {url && (
+            {sequenceImages.length > 1 && (
+              <Tooltip content="Newer capture">
+                <button
+                  type="button"
+                  disabled={!canStepNewer}
+                  onClick={() =>
+                    canStepNewer &&
+                    handleSelectDateBySequence(
+                      sequenceImages[currentDateIdx - 1].properties.sequence_id
+                    )
+                  }
+                  aria-label="Newer street imagery date"
+                  className="p-1 rounded-full text-white/85 hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <ChevronRightIcon width="14" height="14" />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        ) : (
+          <div />
+        )}
+
+        {/* Top-right: Quick actions (desktop) or Close (mobile) */}
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+          {!compact && viewerImage && (
             <>
-              <Separator size="4" />
-              <a href={url} target="_blank" rel="noopener noreferrer" className="no-underline">
-                <Flex align="center" gap="1" className="hover:opacity-70 transition-opacity">
-                  <ExternalLinkIcon width="12" height="12" />
-                  <Text size="1" color="gray">Open in Mapillary</Text>
-                </Flex>
-              </a>
+              {onCenterMapOnCamera && (
+                <Tooltip content="Center map on camera">
+                  <button
+                    type="button"
+                    onClick={onCenterMapOnCamera}
+                    aria-label="Center map on camera"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-gray-950/75 hover:bg-gray-950/90 backdrop-blur-md border border-white/15 text-white shadow-md transition-colors cursor-pointer shrink-0"
+                  >
+                    <Crosshair2Icon width="13" height="13" />
+                  </button>
+                </Tooltip>
+              )}
+
+              {onToggleShowSvPoints && (
+                <Tooltip
+                  content={
+                    showSvPoints
+                      ? "Hide Street View points on map"
+                      : "Show Street View points on map"
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={onToggleShowSvPoints}
+                    aria-pressed={showSvPoints}
+                    aria-label="Toggle Street View points on map"
+                    className={`inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-full backdrop-blur-md border text-xs font-medium shadow-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      showSvPoints
+                        ? "bg-[#004445]/90 border-[#2dd4bf]/50 text-[#2dd4bf] hover:bg-[#004445]"
+                        : "bg-gray-950/75 border-white/15 text-white/85 hover:bg-gray-950/90 hover:text-white"
+                    }`}
+                  >
+                    <DotsHorizontalIcon width="14" height="14" className="shrink-0" />
+                    <span>Show points</span>
+                  </button>
+                </Tooltip>
+              )}
             </>
           )}
-        </Flex>
-      </Card>
-    </Flex>
+
+          {onClose && (
+            <Tooltip content="Close Street View">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close Street View"
+                className={
+                  compact
+                    ? "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/70 backdrop-blur-sm text-white text-xs font-medium active:bg-black/90 cursor-pointer shrink-0"
+                    : "inline-flex items-center justify-center w-7 h-7 rounded-full bg-gray-950/75 hover:bg-gray-950/90 backdrop-blur-md border border-white/15 text-white/90 hover:text-white shadow-md transition-colors cursor-pointer shrink-0"
+                }
+              >
+                <Cross2Icon width="13" height="13" />
+                {compact && <span>Close</span>}
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+
+      {/* BOTTOM HUD BAR */}
+      {viewerImage && (
+        <div className="absolute bottom-2.5 inset-x-2.5 z-10 flex items-center justify-between gap-2 pointer-events-none">
+          {/* Bottom-left: Mobile date picker OR Desktop compact zoom controls */}
+          {compact ? (
+            <div className="pointer-events-auto flex items-center gap-1.5 bg-black/70 backdrop-blur-sm text-white rounded-full px-2.5 py-1 text-xs">
+              {sequenceImages.length > 1 && !loading ? (
+                <Select.Root
+                  size="1"
+                  value={activeSequenceId || ""}
+                  onValueChange={handleSelectDateBySequence}
+                >
+                  <Select.Trigger
+                    variant="ghost"
+                    className="!text-white !text-xs !font-medium !h-6 !px-1"
+                  />
+                  <Select.Content
+                    position="popper"
+                    onPointerUp={suppressNextGhostClick}
+                    onPointerDownOutside={(e) =>
+                      suppressNextGhostClick(e.detail?.originalEvent)
+                    }
+                  >
+                    {sequenceImages.map((image) => (
+                      <Select.Item
+                        value={image.properties.sequence_id}
+                        key={image.properties.sequence_id}
+                      >
+                        {moment(image.properties.captured_at).format(
+                          "MMM D, YYYY"
+                        )}
+                      </Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select.Root>
+              ) : (
+                <span className="font-medium">
+                  {activeCapturedAt
+                    ? moment(activeCapturedAt).format("MMM D, YYYY")
+                    : ""}
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full bg-gray-950/75 backdrop-blur-md border border-white/15 text-white px-1 py-1 shadow-md">
+              <Tooltip content="Zoom out">
+                <button
+                  ref={zoomOutBtnRef}
+                  type="button"
+                  onClick={() => handleZoomDelta(-0.65)}
+                  aria-label="Zoom out Street View"
+                  className="p-1 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <MinusIcon width="13" height="13" />
+                </button>
+              </Tooltip>
+
+              <span className="h-3.5 w-px bg-white/15" aria-hidden="true" />
+
+              <Tooltip content="Zoom in">
+                <button
+                  ref={zoomInBtnRef}
+                  type="button"
+                  onClick={() => handleZoomDelta(0.65)}
+                  aria-label="Zoom in Street View"
+                  className="p-1 rounded-full text-white/90 hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <PlusIcon width="13" height="13" />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+
+          {/* Bottom-right: Open exact current view in Mapillary */}
+          <button
+            type="button"
+            onClick={handleOpenInMapillary}
+            className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-950/75 hover:bg-gray-950/90 backdrop-blur-md border border-white/15 text-white text-xs font-medium shadow-md transition-colors cursor-pointer"
+          >
+            <span>Mapillary</span>
+            <ExternalLinkIcon width="11" height="11" className="text-white/80" />
+          </button>
+        </div>
+      )}
+    </div>
   );
 };
 

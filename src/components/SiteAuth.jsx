@@ -1,6 +1,6 @@
 import { EnterIcon, ExitIcon, PersonIcon } from "@radix-ui/react-icons";
 import { Button, Flex, Text } from "@radix-ui/themes";
-import React, { useEffect } from "react";
+import React from "react";
 import { useAuth } from "../contexts/AuthContext";
 
 const SiteAuth = () => {
@@ -10,37 +10,45 @@ const SiteAuth = () => {
     <Flex
       direction={"column"}
       gap={"2"}
-      gridColumn={{ initial: "auto", sm: "span 2" }}
-      align={{ initial: "start", sm: "end" }}
-      justify={{ initial: "start", sm: "end" }}
+      align={"end"}
+      justify={"end"}
+      className="shrink-0"
     >
       {isAuthenticated && (
-          <Flex direction={"row"} gap={"2"} align={"center"}>
-            <PersonIcon />
-            <Text size={"1"} weight={"medium"} color="gray">
-              {username}
-            </Text>
-            <Button
-              onClick={handleSignOut}
-              size={`1`}
-              className="w-full"
-              variant="soft"
-              color="ruby"
-            >
-              <span>Log out</span>
-              <ExitIcon />
-            </Button>
-          </Flex>
+        <Flex direction={"row"} gap={"2"} align={"center"}>
+          <PersonIcon className="shrink-0 hidden sm:block" />
+          <Text
+            size={"1"}
+            weight={"medium"}
+            color="gray"
+            className="max-w-[96px] sm:max-w-[180px] truncate"
+          >
+            {username}
+          </Text>
+          <Button
+            onClick={handleSignOut}
+            size={"1"}
+            variant="soft"
+            color="ruby"
+            className="shrink-0"
+          >
+            <span className="hidden sm:inline">Log out</span>
+            <ExitIcon />
+          </Button>
+        </Flex>
       )}
       {!isAuthenticated && (
         <Flex
-          gap={"4"}
+          gap={"2"}
           direction="row"
-          justify={{ initial: `start`, md: `end` }}
+          justify={"end"}
           align={"center"}
         >
-          <Button onClick={handleSignIn} size={`1`} variant="soft" color="blue">
-            <Text size={"1"} weight={"medium"}>
+          <Button onClick={handleSignIn} size={"1"} variant="soft" color="blue" className="shrink-0">
+            <Text size={"1"} weight={"medium"} className="sm:hidden">
+              Sign in
+            </Text>
+            <Text size={"1"} weight={"medium"} className="hidden sm:inline">
               ArcGIS Online login
             </Text>
             <EnterIcon />

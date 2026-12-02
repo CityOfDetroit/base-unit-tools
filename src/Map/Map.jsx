@@ -1,22 +1,58 @@
-import { Box } from "@radix-ui/themes";
 import { centroid } from "@turf/centroid";
 import maplibregl from "maplibre-gl";
+import moment from "moment";
 import React, { useEffect, useRef, useState } from "react";
-import { useTheme } from "../contexts/ThemeContext";
 import { useAuth } from "../contexts/AuthContext";
 import layers from "../data/layers";
-import { baseStyle, darkStyle, linenStyle, satelliteStyle } from "../styles/mapstyle";
-import { geocode } from "@esri/arcgis-rest-geocoding";
-import { map } from "underscore";
+import { applyBasemap, createBasemapStyle } from "../styles/mapstyle";
+import { watchNearmapCoverage } from "../lib/basemap.mjs";
+import {
+  DETROIT_CENTER,
+  DETROIT_DEFAULT_ZOOM,
+  DETROIT_MIN_ZOOM,
+  PUBLIC_MAX_ZOOM,
+  STAFF_MAX_ZOOM,
+  isNearDetroit,
+  signNearmapRequest,
+} from "../lib/nearmapPolicy.mjs";
+import { createCameraFovMarker } from "./cameraFovMarker";
+import { formatHoverSummary } from "../lib/baseUnits.mjs";
 
-// base unit layers (streets, parcels, buildings, addresses and their highlights), all hidden in "None" select mode
-const FEATURE_SOURCES = ["baseunits", "bu_parcels", "bu_features", "address-clusters"];
-const hideFeatures = (s) => ({
-  ...s,
-  layers: s.layers.map((l) =>
-    FEATURE_SOURCES.includes(l.source) ? { ...l, layout: { ...l.layout, visibility: "none" } } : l
-  ),
-});
+const buildHoverTooltipEl = ({ layerLabel, color, primary, secondary }) => {
+  const wrap = document.createElement("div");
+  wrap.className = "bu-tip-wrap";
+
+  const top = document.createElement("div");
+  top.className = "bu-tip-row";
+
+  const dot = document.createElement("span");
+  dot.className = "bu-tip-dot";
+  dot.style.backgroundColor = color;
+  top.appendChild(dot);
+
+  const lyrEl = document.createElement("span");
+  lyrEl.className = "bu-tip-layer";
+  lyrEl.textContent = layerLabel;
+  top.appendChild(lyrEl);
+
+  if (secondary) {
+    const secEl = document.createElement("span");
+    secEl.className = "bu-tip-id";
+    secEl.textContent = secondary;
+    top.appendChild(secEl);
+  }
+
+  wrap.appendChild(top);
+
+  if (primary) {
+    const main = document.createElement("div");
+    main.className = "bu-tip-title";
+    main.textContent = primary;
+    wrap.appendChild(main);
+  }
+
+  return wrap;
+};
 
 const MapComponent = ({
   layer,
@@ -26,37 +62,122 @@ const MapComponent = ({
   linkedAddresses,
   refetch,
   streetview,
-  viewerImage,
-  viewerBearing,
   setSvImages,
+  cameraPoseBus,
+  onMapillaryDotClick,
+  showSvPoints = false,
+  followCamera = true,
+  centerOnCameraTrigger = 0,
+  mapCenterRef,
   geocodedFeature,
   mode = "all",
   // Nearmap capture dates at the map center go up to the top bar; pickedUntil comes back down
   setCaptureDates,
   pickedUntil = null,
+  isMobile = false,
+  mobileSheetOpen = false,
 }) => {
   const showFeatures = mode !== "none";
   const mapRef = useRef(null);
   const mapInstance = useRef(null);
+  const cameraMarkerRef = useRef(null);
+  const hoverPopupRef = useRef(null);
   const modeRef = useRef(mode);
-  const { isDarkMode } = useTheme();
+  const styleRef = useRef(style);
+  styleRef.current = style;
+  const streetviewRef = useRef(streetview);
+  streetviewRef.current = streetview;
+  const showSvPointsRef = useRef(showSvPoints);
+  showSvPointsRef.current = showSvPoints;
+  const followCameraRef = useRef(followCamera);
+  followCameraRef.current = followCamera;
+  const onMapillaryDotClickRef = useRef(onMapillaryDotClick);
+  onMapillaryDotClickRef.current = onMapillaryDotClick;
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
+  const mobileSheetOpenRef = useRef(mobileSheetOpen);
+  mobileSheetOpenRef.current = mobileSheetOpen;
+  const lastFollowedImageIdRef = useRef(null);
+  const lastPointerDownOnCanvasRef = useRef(false);
   const { token, isCityEmployee } = useAuth();
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const [mapLoaded, setMapLoaded] = useState(false);
   const [clickedFeatures, setClickedFeatures] = useState([]);
 
+  // Sync Mapillary coverage dot visibility/styling for active Street View & basemap
+  const syncMapillaryOverlay = (map) => {
+    if (!map || !map.getStyle()) return;
+
+    // Legacy vector-tile camera layers are replaced by the live SVG CameraFovMarker
+    if (map.getLayer("mapillary-location")) {
+      map.setLayoutProperty("mapillary-location", "visibility", "none");
+    }
+    if (map.getLayer("mapillary-direction")) {
+      map.setLayoutProperty("mapillary-direction", "visibility", "none");
+    }
+
+    if (map.getLayer("mapillary-images")) {
+      const isSat = styleRef.current === "satellite";
+      if (streetviewRef.current && showSvPointsRef.current) {
+        map.setPaintProperty("mapillary-images", "circle-radius", {
+          base: 1,
+          stops: [
+            [14, 1],
+            [16, 2],
+            [17, 2.75],
+            [18.5, 3.5],
+            [20, 4.5],
+          ],
+        });
+        map.setPaintProperty(
+          "mapillary-images",
+          "circle-color",
+          isSat ? "#2dd4bf" : "#0d9488"
+        );
+        map.setPaintProperty(
+          "mapillary-images",
+          "circle-opacity",
+          isSat ? 0.5 : 0.32
+        );
+        map.setPaintProperty(
+          "mapillary-images",
+          "circle-stroke-color",
+          isSat ? "#042f2e" : "#ffffff"
+        );
+        map.setPaintProperty("mapillary-images", "circle-stroke-width", 0.75);
+      } else {
+        map.setPaintProperty("mapillary-images", "circle-color", "rgba(20,20,120,0)");
+        map.setPaintProperty("mapillary-images", "circle-opacity", 0);
+        map.setPaintProperty("mapillary-images", "circle-stroke-width", 0);
+      }
+    }
+  };
+
+  // Query Mapillary images in current viewport when zoomed in enough
+  const queryMapillaryImages = () => {
+    const map = mapInstance.current;
+    if (!map) return;
+    if (mapCenterRef) {
+      const c = map.getCenter();
+      mapCenterRef.current = [c.lng, c.lat];
+    }
+    if (map.getZoom() > 16.5 && map.getLayer("mapillary-images")) {
+      const features = map.queryRenderedFeatures({
+        layers: ["mapillary-images"],
+      });
+      setSvImages(features);
+    } else {
+      setSvImages([]);
+    }
+  };
+
   // Keep mode ref in sync
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
 
-  let mapStyles = {
-    streets: baseStyle,
-    satellite: satelliteStyle(isCityEmployee ? 21 : 20, pickedUntil),
-    linen: linenStyle()
-  }
-  const styleFor = (s) => (showFeatures ? mapStyles[s] : hideFeatures(mapStyles[s]));
+  const satMaxZoom = isCityEmployee ? STAFF_MAX_ZOOM : PUBLIC_MAX_ZOOM;
 
   useEffect(() => {
     if (!mapLoaded) {
@@ -64,38 +185,38 @@ const MapComponent = ({
     }
   }, [mapLoaded]);
 
-  // useEffect(() => {
-  //   if (mapInstance.current) {
-  //     updateMapTheme();
-  //   }
-  // }, [isDarkMode]);
-
-  // fires when dark mode changes
-  const updateMapTheme = () => {
-    if (mapInstance.current) {
-      const style = isDarkMode ? darkStyle() : baseStyle;
-      mapInstance.current.setStyle(style);
-    }
-  };
-
   const loadMap = () => {
     if (mapRef.current && !mapInstance.current) {
       const map = new maplibregl.Map({
         container: mapRef.current,
-        style: styleFor(style || "streets"),
-        center: [-83.07715, 42.37927],
-        zoom: 10.75,
-        minZoom: 10,
+        style: createBasemapStyle(style || "streets", {
+          maxzoom: satMaxZoom,
+          until: pickedUntil,
+          showFeatures,
+        }),
+        center: DETROIT_CENTER,
+        zoom: DETROIT_DEFAULT_ZOOM,
+        minZoom: DETROIT_MIN_ZOOM,
         // z21 and dated Nearmap tiles need the ArcGIS token; the rest stay CDN-cacheable
-        transformRequest: (url) =>
-          (url.includes("/nearmap/21/") || /\/nearmap\/.*until=/.test(url)) && tokenRef.current
-            ? { url, headers: { Authorization: `Bearer ${tokenRef.current}` } }
-            : { url },
+        transformRequest: (url) => signNearmapRequest(url, tokenRef.current),
       });
 
       map.on("load", () => {
         setMapLoaded(true);
+        syncMapillaryOverlay(map);
       });
+
+      map.on("style.load", () => {
+        syncMapillaryOverlay(map);
+        if (streetviewRef.current) {
+          queryMapillaryImages();
+        }
+      });
+
+      cameraMarkerRef.current = createCameraFovMarker(
+        map,
+        styleRef.current === "satellite" ? "dark" : "light"
+      );
 
       // Add navigation controls (zoom in/out)
       map.addControl(new maplibregl.NavigationControl(), "top-right");
@@ -111,21 +232,8 @@ const MapComponent = ({
       geolocate.on("geolocate", (e) => {
         const { latitude, longitude } = e.coords;
 
-        // Detroit bounding box (with some buffer)
-        const detroitBounds = {
-          minLat: 42.25,
-          maxLat: 42.50,
-          minLng: -83.30,
-          maxLng: -82.90,
-        };
-
         // Check if user is within or near Detroit
-        if (
-          latitude >= detroitBounds.minLat &&
-          latitude <= detroitBounds.maxLat &&
-          longitude >= detroitBounds.minLng &&
-          longitude <= detroitBounds.maxLng
-        ) {
+        if (isNearDetroit(longitude, latitude)) {
           map.flyTo({
             center: [longitude, latitude],
             zoom: 17.5,
@@ -137,29 +245,169 @@ const MapComponent = ({
       map.addControl(geolocate, "top-right");
  
       map.on("click", (e) => {
+        // Ignore ghost clicks from overlays (e.g. mobile Radix Select unmounting on pointerup
+        // before the browser dispatches its synthetic click onto the map canvas underneath).
+        if (e.originalEvent?.isTrusted && !lastPointerDownOnCanvasRef.current) {
+          return;
+        }
+
+        // When Street View points are toggled on, clicking a dot jumps the camera there
+        if (
+          streetviewRef.current &&
+          showSvPointsRef.current &&
+          onMapillaryDotClickRef.current &&
+          map.getLayer("mapillary-images")
+        ) {
+          const dotPad = isMobileRef.current ? 10 : 5;
+          const mlyHits = map.queryRenderedFeatures(
+            [
+              [e.point.x - dotPad, e.point.y - dotPad],
+              [e.point.x + dotPad, e.point.y + dotPad],
+            ],
+            { layers: ["mapillary-images"] }
+          );
+          if (mlyHits.length > 0) {
+            onMapillaryDotClickRef.current(mlyHits[0]);
+            return;
+          }
+        }
+
         // Filter layers based on current mode
         const queryLayers = modeRef.current === "all"
           ? Object.keys(layers).map((lyr) => layers[lyr].interaction)
           : [layers[modeRef.current]?.interaction].filter(Boolean);
 
-        const features = map.queryRenderedFeatures(e.point, {
+        if (queryLayers.length === 0) return;
+
+        let features = map.queryRenderedFeatures(e.point, {
           layers: queryLayers,
         });
+
+        // More forgiving tap target when exact pixel misses (especially thin streets / small footprints on touch screens)
+        if (features.length === 0) {
+          const pad = isMobileRef.current ? 12 : 6;
+          features = map.queryRenderedFeatures(
+            [
+              [e.point.x - pad, e.point.y - pad],
+              [e.point.x + pad, e.point.y + pad],
+            ],
+            { layers: queryLayers }
+          );
+        }
 
         setClickedFeatures(features);
       });
 
-      // Query Mapillary images when zoom is sufficient
-      const queryMapillaryImages = () => {
-        if (mapInstance.current && mapInstance.current.getZoom() > 16.5) {
-          let features = mapInstance.current.queryRenderedFeatures({
-            layers: ["mapillary-images"],
-          });
-          setSvImages(features);
-        } else {
-          setSvImages([]);
+      // Desktop hover cursor + lightweight floating tooltip
+      const hoverPopup = new maplibregl.Popup({
+        closeButton: false,
+        closeOnClick: false,
+        offset: 12,
+        className: "bu-hover-tip",
+      });
+      hoverPopupRef.current = hoverPopup;
+
+      let hoverRaf = null;
+      const clearHover = () => {
+        if (hoverRaf) {
+          cancelAnimationFrame(hoverRaf);
+          hoverRaf = null;
         }
+        map.getCanvas().style.cursor = "";
+        hoverPopup.remove();
       };
+
+      map.on("mousemove", (e) => {
+        if (isMobileRef.current) {
+          clearHover();
+          return;
+        }
+        if (hoverRaf) cancelAnimationFrame(hoverRaf);
+        const point = e.point;
+        const lngLat = e.lngLat;
+
+        hoverRaf = requestAnimationFrame(() => {
+          hoverRaf = null;
+          if (!mapInstance.current || !map.isStyleLoaded()) return;
+
+          // Prioritize hovering a Mapillary coverage dot when Street View points are visible
+          if (
+            streetviewRef.current &&
+            showSvPointsRef.current &&
+            map.getLayer("mapillary-images")
+          ) {
+            const mlyHits = map.queryRenderedFeatures(
+              [
+                [point.x - 5, point.y - 5],
+                [point.x + 5, point.y + 5],
+              ],
+              { layers: ["mapillary-images"] }
+            );
+            if (mlyHits.length > 0) {
+              const hit = mlyHits[0];
+              const capturedAt = hit?.properties?.captured_at;
+              const dateLabel = capturedAt
+                ? moment(capturedAt).format("MMM D, YYYY")
+                : "";
+              map.getCanvas().style.cursor = "pointer";
+              hoverPopup
+                .setLngLat(lngLat)
+                .setDOMContent(
+                  buildHoverTooltipEl({
+                    layerLabel: "Street View",
+                    color: "#0d9488",
+                    primary: "Click to move camera here",
+                    secondary: dateLabel,
+                  })
+                )
+                .addTo(map);
+              return;
+            }
+          }
+
+          if (modeRef.current === "none") {
+            clearHover();
+            return;
+          }
+
+          const queryLayers =
+            modeRef.current === "all"
+              ? Object.keys(layers).map((lyr) => layers[lyr].interaction)
+              : [layers[modeRef.current]?.interaction].filter(Boolean);
+
+          const existingLayers = queryLayers.filter((id) => map.getLayer(id));
+          if (existingLayers.length === 0) {
+            clearHover();
+            return;
+          }
+
+          const hits = map.queryRenderedFeatures(point, {
+            layers: existingLayers,
+          });
+
+          if (!hits.length) {
+            map.getCanvas().style.cursor = "";
+            hoverPopup.remove();
+            return;
+          }
+
+          map.getCanvas().style.cursor = "pointer";
+          const topHit = hits[0];
+          const lyrKey = Object.keys(layers).find(
+            (l) => layers[l].interaction === topHit?.layer?.id
+          );
+          const info = formatHoverSummary(topHit, lyrKey, layers[lyrKey]);
+          if (info) {
+            hoverPopup.setLngLat(lngLat).setDOMContent(buildHoverTooltipEl(info)).addTo(map);
+          } else {
+            hoverPopup.remove();
+          }
+        });
+      });
+
+      map.on("mouseout", clearHover);
+      map.on("dragstart", clearHover);
+      map.on("zoomstart", clearHover);
 
       map.on("moveend", queryMapillaryImages);
 
@@ -175,53 +423,66 @@ const MapComponent = ({
   };
 
   /**
-   * When streetview is toggled, zoom to 17.51
+   * When streetview is toggled, zoom in if needed, update coverage dots, and query images immediately
    */
   useEffect(() => {
-    if (mapInstance.current && streetview) {
-      setTimeout(() => {
-        if (mapInstance.current.getZoom() < 17.5) {
-          mapInstance.current.easeTo({
-            zoom: 17.51,
-          });
-        }
-      }, 100);
+    const map = mapInstance.current;
+    if (!map) return;
+
+    if (mapLoaded) {
+      syncMapillaryOverlay(map);
     }
-    if (mapInstance.current && !streetview) {
+
+    if (streetview) {
+      if (map.getZoom() < 17.5) {
+        setTimeout(() => {
+          if (mapInstance.current && mapInstance.current.getZoom() < 17.5) {
+            mapInstance.current.easeTo({
+              zoom: 17.51,
+            });
+          }
+        }, 100);
+      } else {
+        queryMapillaryImages();
+      }
+      if (cameraPoseBus?.current) {
+        cameraMarkerRef.current?.update(cameraPoseBus.current);
+      }
+    } else {
       setSvImages([]);
+      cameraMarkerRef.current?.hide();
+      lastFollowedImageIdRef.current = null;
     }
-  }, [streetview]);
+  }, [streetview, mapLoaded]);
 
   useEffect(() => {
-    if (mapInstance.current && style && mapLoaded) {
-      mapInstance.current.setStyle(styleFor(style));
+    const map = mapInstance.current;
+    if (map && mapLoaded) {
+      syncMapillaryOverlay(map);
     }
-    // also reload satellite when sign-in changes its maxzoom or the imagery date changes
-  }, [style, showFeatures, style === "satellite" && isCityEmployee, style === "satellite" && pickedUntil]);
+  }, [showSvPoints, mapLoaded]);
+
+  // Switch basemap, feature visibility, and Nearmap z21/date in place without resetting map state
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!map || !style || !mapLoaded) return;
+    applyBasemap(map, {
+      basemap: style,
+      maxzoom: satMaxZoom,
+      until: pickedUntil,
+      showFeatures,
+    });
+    syncMapillaryOverlay(map);
+  }, [style, showFeatures, satMaxZoom, pickedUntil, mapLoaded]);
 
   // look up capture dates at the map center while on satellite
   useEffect(() => {
     const map = mapInstance.current;
-    if (!map || !mapLoaded || style !== "satellite") return setCaptureDates([]);
-    let controller;
-    const update = () => {
-      // drop the previous lookup so a slow response can't overwrite a newer one
-      controller?.abort();
-      controller = new AbortController();
-      const { signal } = controller;
-      const { lng, lat } = map.getCenter();
-      // rounded to ~100m so nearby lookups hit the CDN cache
-      fetch(`/nearmap/coverage?lon=${lng.toFixed(3)}&lat=${lat.toFixed(3)}`, { signal })
-        .then((r) => (r.ok ? r.json() : []))
-        .then(setCaptureDates)
-        .catch(() => !signal.aborted && setCaptureDates([]));
-    };
-    update();
-    map.on("moveend", update);
-    return () => {
-      controller?.abort();
-      map.off("moveend", update);
-    };
+    if (!map || !mapLoaded) return;
+    return watchNearmapCoverage(map, {
+      enabled: style === "satellite",
+      onDates: setCaptureDates,
+    });
   }, [style, mapLoaded]);
 
   /**
@@ -267,10 +528,32 @@ const MapComponent = ({
     }
   }, [clickedFeatures]);
 
+  // Compute camera padding so selected features stay centered in the visible area above the mobile bottom sheet
+  const getMobileCameraPadding = () => {
+    if (!isMobileRef.current || !mapRef.current) return 0;
+    const h = mapRef.current.clientHeight || 0;
+    const top = streetview ? 52 : 104;
+    const desiredBottom = Math.round(h * 0.48);
+    const bottom = Math.max(0, Math.min(desiredBottom, h - top - 80));
+    return { top, bottom, left: 16, right: 16 };
+  };
+
   // fly to centroid of selectedFeature (returned from the API)
   // (waits for mapLoaded: with ?id= in the URL the feature can arrive before the style, and
   // setFilter on an unloaded style throws, blanking the page)
   useEffect(() => {
+    if (mapInstance.current && mapLoaded && !feature) {
+      Object.keys(layers).forEach((lyr) => {
+        let l = layers[lyr];
+        if (l.highlight && mapInstance.current.getLayer(l.highlight)) {
+          mapInstance.current.setFilter(l.highlight, ["==", "$id", ""]);
+        }
+        if (l.link && mapInstance.current.getLayer(l.link)) {
+          mapInstance.current.setFilter(l.link, ["==", "$id", ""]);
+        }
+      });
+    }
+
     if (mapInstance.current && mapLoaded && feature && feature.properties) {
       const currentLyr = layers[layer];
 
@@ -301,6 +584,7 @@ const MapComponent = ({
         center,
         essential: true,
         zoom: zoom,
+        padding: getMobileCameraPadding(),
       });
     }
 
@@ -311,6 +595,7 @@ const MapComponent = ({
           geocodedFeature?.location?.y,
         ],
         zoom: 17.51,
+        padding: getMobileCameraPadding(),
       });
     }
   }, [feature, geocodedFeature, mapLoaded]);
@@ -320,8 +605,8 @@ const MapComponent = ({
       // get the layers that aren't the current one
       const otherLayers = Object.keys(layers).filter((l) => l !== layer);
 
-      if (layers[layer].linked) {
-        mapInstance.current.setFilter(layers[layer]?.linked, ["==", "$id", ""]);
+      if (layers[layer].link) {
+        mapInstance.current.setFilter(layers[layer].link, ["==", "$id", ""]);
       }
 
 
@@ -342,7 +627,7 @@ const MapComponent = ({
       });
     }
 
-    if (mapInstance.current && layer === "address" && mapLoaded) {
+    if (mapInstance.current && layer === "address" && mapLoaded && feature?.properties) {
 
       // get the layers that aren't the current one
       const otherLayers = Object.keys(layers).filter((l) => l !== layer);
@@ -398,10 +683,14 @@ const MapComponent = ({
         source.setData({ type: "FeatureCollection", features: [] });
       }
     }
-  }, [linkedAddresses]);
+  }, [linkedAddresses, mapLoaded, layer, feature]);
 
   useEffect(() => {
     return () => {
+      hoverPopupRef.current?.remove();
+      hoverPopupRef.current = null;
+      cameraMarkerRef.current?.destroy();
+      cameraMarkerRef.current = null;
       if (mapInstance.current) {
         mapInstance.current.remove();
         mapInstance.current = null;
@@ -409,48 +698,118 @@ const MapComponent = ({
     };
   }, []);
 
+  // Keep camera FOV marker contrast matched to active basemap
+  useEffect(() => {
+    cameraMarkerRef.current?.setTheme(style === "satellite" ? "dark" : "light");
+  }, [style]);
+
+  // Imperative 60fps subscription to Mapillary camera pose (lng, lat, bearing, hFov)
+  useEffect(() => {
+    if (!cameraPoseBus) return;
+    const handlePose = (pose) => {
+      const marker = cameraMarkerRef.current;
+      const map = mapInstance.current;
+      if (!marker || !map) return;
+
+      if (!streetviewRef.current || !pose) {
+        marker.hide();
+        return;
+      }
+
+      marker.update(pose);
+
+      // Smart auto-follow: when navigating to a new image that drifts near/off the viewport edge,
+      // gently pan the map so the camera stays comfortably in view without fighting manual pans.
+      if (
+        followCameraRef.current &&
+        pose.imageId &&
+        pose.imageId !== lastFollowedImageIdRef.current &&
+        Number.isFinite(pose.lng) &&
+        Number.isFinite(pose.lat)
+      ) {
+        const isFirstImage = lastFollowedImageIdRef.current === null;
+        lastFollowedImageIdRef.current = pose.imageId;
+        if (!isFirstImage && !map.isMoving()) {
+          const pt = map.project([pose.lng, pose.lat]);
+          const canvas = map.getCanvas();
+          const w = canvas.clientWidth || 0;
+          const h = canvas.clientHeight || 0;
+          const marginX = w * 0.16;
+          const marginY = h * 0.16;
+          if (
+            pt.x < marginX ||
+            pt.x > w - marginX ||
+            pt.y < marginY ||
+            pt.y > h - marginY
+          ) {
+            map.easeTo({
+              center: [pose.lng, pose.lat],
+              duration: 420,
+              padding: getMobileCameraPadding(),
+            });
+          }
+        }
+      }
+    };
+
+    if (streetviewRef.current && cameraPoseBus.current) {
+      handlePose(cameraPoseBus.current);
+    }
+
+    return cameraPoseBus.subscribe(handlePose);
+  }, [cameraPoseBus, mapLoaded]);
+
+  // Explicit "Center map on camera" action from Street View HUD
+  useEffect(() => {
+    if (!centerOnCameraTrigger || !mapInstance.current || !cameraPoseBus?.current) return;
+    const { lng, lat } = cameraPoseBus.current;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+    const map = mapInstance.current;
+    map.easeTo({
+      center: [lng, lat],
+      zoom: Math.max(map.getZoom(), 18),
+      duration: 450,
+      padding: getMobileCameraPadding(),
+    });
+  }, [centerOnCameraTrigger]);
+
   useEffect(() => {
     if (mapInstance.current && mapLoaded) {
       mapInstance.current.resize();
     }
-  }, [mapLoaded]);
+  }, [mapLoaded, streetview, isMobile]);
 
-  // Show/hide the Mapillary camera location on the map
+  // Track whether the active pointer/touch gesture started on the MapLibre canvas
   useEffect(() => {
-    if (mapInstance.current && mapLoaded) {
-      const imageFilter = viewerImage && streetview
-        ? ["==", "id", parseInt(viewerImage.image.id)]
-        : ["==", "id", ""];
+    const onPointerOrTouchStart = (evt) => {
+      const canvas = mapInstance.current?.getCanvas?.();
+      lastPointerDownOnCanvasRef.current = Boolean(canvas && evt.target === canvas);
+    };
+    window.addEventListener("pointerdown", onPointerOrTouchStart, true);
+    window.addEventListener("touchstart", onPointerOrTouchStart, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerOrTouchStart, true);
+      window.removeEventListener("touchstart", onPointerOrTouchStart, true);
+    };
+  }, []);
 
-      mapInstance.current.setFilter("mapillary-location", imageFilter);
-      mapInstance.current.setFilter("mapillary-direction", imageFilter);
-    }
-  }, [viewerImage, streetview, mapLoaded]);
-
-  // Rotate the direction icon to match the viewer bearing
+  // Keep MapLibre canvas sized properly across container resizes (split view, orientation changes, desktop splitter)
   useEffect(() => {
-    if (mapInstance.current && mapLoaded && viewerBearing !== undefined && streetview) {
-      mapInstance.current.setLayoutProperty(
-        "mapillary-direction",
-        "icon-rotate",
-        viewerBearing - 90
-      );
-    }
-  }, [viewerBearing, streetview]);
+    if (!mapRef.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (mapInstance.current) {
+        mapInstance.current.resize();
+      }
+    });
+    observer.observe(mapRef.current);
+    return () => observer.disconnect();
+  }, []);
 
     
   return (
-    <Box p="2">
-      <Box
-        ref={mapRef}
-        height={
-          !streetview
-            ? { initial: "300px", md: "500px", lg: "705px", xl: "900px" }
-            : { initial: "200px", md: "350px", lg: "400px", xl: "450px" }
-        }
-        p={"2"}
-      ></Box>
-    </Box>
+    <div className="w-full h-full">
+      <div ref={mapRef} className="w-full h-full" />
+    </div>
   );
 };
 

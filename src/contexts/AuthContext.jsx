@@ -2,6 +2,7 @@
 import React, { createContext, useState, useContext, useEffect } from "react";
 import OAuthInfo from "@arcgis/core/identity/OAuthInfo";
 import esriId from "@arcgis/core/identity/IdentityManager";
+import { DETROIT_ORG_ID, DETROIT_PORTAL_URL } from "../lib/nearmapPolicy.mjs";
 
 const AuthContext = createContext();
 
@@ -31,7 +32,7 @@ export const AuthProvider = ({ children }) => {
   const [groupsLoading, setGroupsLoading] = useState(false);
   const [orgId, setOrgId] = useState(null);
 
-  const portalUrl = "https://detroitmi.maps.arcgis.com";
+  const portalUrl = DETROIT_PORTAL_URL;
 
   // fetch the signed-in user's group memberships
   const fetchGroups = (userId, userToken) => {
@@ -124,8 +125,8 @@ export const AuthProvider = ({ children }) => {
     setGroupsLoading(false);
   };
 
-  // City of Detroit ArcGIS org; netlify/functions/nearmap.mjs does the same check server-side
-  const isCityEmployee = isAuthenticated && orgId === "qvkbeam7Wirps6zC";
+  // City of Detroit ArcGIS org; netlify/functions/nearmap.mjs checks the same DETROIT_ORG_ID
+  const isCityEmployee = isAuthenticated && orgId === DETROIT_ORG_ID;
 
   return (
     <AuthContext.Provider

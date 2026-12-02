@@ -12,6 +12,13 @@ const Street = ({ street }) => {
 
   let { properties: props } = street;
 
+  const formatRange = (from, to) => {
+    const parts = [from, to].filter(
+      (v) => v !== null && v !== undefined && String(v).trim() !== ""
+    );
+    return parts.length > 0 ? parts.join(" - ") : null;
+  };
+
   return (
     <>
       <Category label="Name">
@@ -20,8 +27,8 @@ const Street = ({ street }) => {
         <Attribute label="Street type" value={props?.street_type} />
       </Category>
       <Category label="Address ranges">
-        <Attribute label="MGF - Left range" value={`${props.from_address_left} - ${props.to_address_left}`} />
-        <Attribute label="MGF - Right range" value={`${props.from_address_right} - ${props.to_address_right}`} />
+        <Attribute label="MGF - Left range" value={formatRange(props.from_address_left, props.to_address_left)} />
+        <Attribute label="MGF - Right range" value={formatRange(props.from_address_right, props.to_address_right)} />
       </Category>
       <Category label="Classification">
         <Attribute label="Jurisdiction" value={props?.legal_system} />
