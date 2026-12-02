@@ -5,13 +5,10 @@ import React, { useEffect, useState } from "react";
 import { queryFeatures } from "@esri/arcgis-rest-feature-service";
 import { Attribute, Category } from "../components/TableComponents";
 import { useAuth } from "../contexts/AuthContext";
+import { createOwnershipClient, isIdentifiedParcel } from "../lib/ownership.mjs";
 
-// org-only, so this row only shows for signed-in City of Detroit users (same layer as /ownership)
-const OWNERSHIP_LAYER_URL =
-  "https://services2.arcgis.com/qvkbeam7Wirps6zC/arcgis/rest/services/Verified_Parcel_Ownership/FeatureServer/0";
-
-// "Verified owner" for City staff, linking to the parcel in the Ownership tool (new window)
-const VerifiedOwner = ({ parcelId }) => {
+// "Identified owner" for City staff, linking to the parcel in the Ownership tool (new window)
+const IdentifiedOwner = ({ parcelId }) => {
   const { isCityEmployee, token } = useAuth();
   const [record, setRecord] = useState(undefined); // undefined = loading, null = not in the layer
 
@@ -19,14 +16,13 @@ const VerifiedOwner = ({ parcelId }) => {
     if (!isCityEmployee || !token || !parcelId) return;
     let cancelled = false;
     setRecord(undefined);
-    queryFeatures({
-      url: OWNERSHIP_LAYER_URL,
-      where: `parcel_id = '${String(parcelId).replace(/'/g, "''")}'`,
-      outFields: "entity_owner,is_verified",
-      returnGeometry: false,
-      authentication: token,
-    })
-      .then((r) => !cancelled && setRecord(r.features[0]?.attributes ?? null))
+    const client = createOwnershipClient({
+      queryFeaturesImpl: queryFeatures,
+      getToken: token,
+    });
+    client
+      .fetchParcelOwner(parcelId)
+      .then((attrs) => !cancelled && setRecord(attrs))
       .catch(() => !cancelled && setRecord(null));
     return () => {
       cancelled = true;
@@ -39,7 +35,7 @@ const VerifiedOwner = ({ parcelId }) => {
       label={
         <Tooltip content="The actual owner of this parcel, according to the City’s ownership data. Click through to see this owner's portfolio on the Ownership tool.">
           <span className="inline-flex cursor-help items-center gap-1">
-            Verified owner <InfoCircledIcon />
+            Identified owner <InfoCircledIcon />
           </span>
         </Tooltip>
       }
@@ -50,13 +46,10 @@ const VerifiedOwner = ({ parcelId }) => {
           <a
             href={`/ownership?parcel=${encodeURIComponent(parcelId)}`}
             target="_blank"
-            // "opener", not the default noopener: the ArcGIS sign-in lives in this tab's
-            // sessionStorage, which Chrome copies into a new tab only when it keeps its opener;
-            // otherwise the new tab asks to sign in again. Same app, so the opener link is safe.
-            rel="opener"
+            rel="noopener noreferrer"
             className="underline"
           >
-            {record.is_verified === 1 ? record.entity_owner : "Not yet verified"} ↗
+            {isIdentifiedParcel(record) ? record.entity_owner : "Not yet identified"} ↗
           </a>
         )
       }
@@ -70,6 +63,13 @@ const currency = (value) => {
   return Number.isNaN(num) ? null : `$${num.toLocaleString()}`;
 };
 
+const formatPair = (a, b, sep = " - ") => {
+  const parts = [a, b].filter(
+    (v) => v !== null && v !== undefined && String(v).trim() !== ""
+  );
+  return parts.length > 0 ? parts.join(sep) : null;
+};
+
 const Parcel = ({ parcel, loading }) => {
 
   if (!parcel) {
@@ -78,16 +78,21 @@ const Parcel = ({ parcel, loading }) => {
 
   let { properties: props } = parcel;
 
+  const stateZip = [props.taxpayer_state, props.taxpayer_zip_code]
+    .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+    .join(" ");
+  const taxpayerAddress =
+    [props.taxpayer_address, props.taxpayer_city, stateZip]
+      .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+      .join(", ") || null;
+
   return (
     <>
       <Category label="Ownership">
         <Attribute label="Taxpayer" value={props?.taxpayer_1} />
-        <VerifiedOwner parcelId={props?.parcel_id} />
+        <IdentifiedOwner parcelId={props?.parcel_id} />
         <Attribute label="Taxpayer (ext)" value={props?.taxpayer_2} />
-        <Attribute
-          label="Taxpayer address"
-          value={`${props.taxpayer_address}, ${props.taxpayer_city}, ${props.taxpayer_state} ${props.taxpayer_zip_code}`}
-        />
+        <Attribute label="Taxpayer address" value={taxpayerAddress} />
         <Attribute
           label="PRE %"
           value={props.pct_pre_claimed?.toLocaleString()}
@@ -105,8 +110,8 @@ const Parcel = ({ parcel, loading }) => {
 
       <Category label="Usage & classification">
         {Object.entries({
-          "Property Class": `${props.property_class} - ${props.property_class_description}`,
-          "Property Use": `${props.use_code} - ${props.use_code_description}`,
+          "Property Class": formatPair(props.property_class, props.property_class_description),
+          "Property Use": formatPair(props.use_code, props.use_code_description),
           "Zoning": props.zoning_district,
           "Style": props.building_style,
           "Historic Designation": props.local_historic_district,
@@ -132,15 +137,17 @@ const Parcel = ({ parcel, loading }) => {
       <Category label="Dimensions">
         {Object.entries({
           "Total Acreage": props.total_acreage,
-          "Total Square Footage": props.total_square_footage,
-          "Depth x Frontage": `${props.depth} x ${props.frontage}`
+          "Total Square Footage": props.total_square_footage?.toLocaleString?.() ?? props.total_square_footage,
+          "Depth x Frontage": formatPair(props.depth, props.frontage, " x ")
         }).map(([label, value]) => {
           return <Attribute key={label} label={label} value={value} />;
         })}
       </Category>
 
       <Category label="Legal description">
-        <Text>{props.legal_description}</Text>
+        <Text size="2" className={props.legal_description ? "text-gray-800 break-words" : "text-gray-400"}>
+          {props.legal_description || "-"}
+        </Text>
       </Category>
     </>
   );

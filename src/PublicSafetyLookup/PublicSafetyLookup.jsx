@@ -123,7 +123,7 @@ const PublicSafetyLookup = () => {
 
         {attrs && (
           <Flex direction="column" gap="4" className={loading ? "opacity-50 transition-opacity" : ""}>
-            <Flex gap="8">
+            <Flex gap="6" wrap="wrap">
               {/* DPD scout car areas are numbered precinct * 100 + car, e.g. 312 is in precinct 3 */}
               <SafetyStat
                 label="Police Precinct"

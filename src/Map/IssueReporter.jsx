@@ -103,14 +103,13 @@ const IssueReporter = ({ feature, layer }) => {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger>
-        <Text
-          size="1"
-          weight="light"
-          className="flex items-center gap-1 cursor-pointer hover:underline"
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 cursor-pointer transition-opacity"
         >
-          <ExclamationTriangleIcon />
-          report issue
-        </Text>
+          <ExclamationTriangleIcon width="12" height="12" />
+          <span>report issue</span>
+        </button>
       </Dialog.Trigger>
 
       <Dialog.Content maxWidth="450px">
@@ -148,6 +147,7 @@ const IssueReporter = ({ feature, layer }) => {
                 onChange={(e) => setFormText(e.target.value)}
                 maxLength={255}
                 rows={4}
+                size="3"
               />
               <Text size="1" color="gray" align="right">
                 {formText.length}/255
@@ -164,6 +164,7 @@ const IssueReporter = ({ feature, layer }) => {
                   placeholder="email@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  size="3"
                 />
               </Flex>
             )}

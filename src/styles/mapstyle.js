@@ -1,4 +1,14 @@
 import layers from "../data/layers";
+import {
+  DETROIT_AOI_BOUNDS,
+  PUBLIC_MAX_ZOOM,
+  nearmapTileTemplate,
+} from "../lib/nearmapPolicy.mjs";
+import {
+  applyBasemapInPlace,
+  buildBasemapStyle,
+  getDefaultOrigin,
+} from "../lib/basemap.mjs";
 
 export const baseStyle = {
   version: 8,
@@ -65,15 +75,11 @@ export const baseStyle = {
     },
     satellite: {
       type: "raster",
-      tiles: [
-        `${window.location.origin}/nearmap/{z}/{x}/{y}`,
-      ],
+      tiles: [nearmapTileTemplate(getDefaultOrigin())],
       tileSize: 256,
-      // Nearmap via netlify/functions/nearmap.mjs, which holds the key and enforces:
-      // public-display terms, no finer than 6" (~1:564, z20), limited to our AOI;
-      // z21 (~3") only for City of Detroit ArcGIS users (see satelliteStyle)
-      maxzoom: 20,
-      bounds: [-83.29, 42.2549, -82.91, 42.4505],
+      // Nearmap via netlify/functions/nearmap.mjs (policy in src/lib/nearmapPolicy.mjs)
+      maxzoom: PUBLIC_MAX_ZOOM,
+      bounds: DETROIT_AOI_BOUNDS,
       attribution: "© Nearmap",
     },
     "linen-map": {
@@ -1360,116 +1366,14 @@ export const baseStyle = {
   },
 };
 
-// since this is a function and not an object, we'll have to call it in the map like so:
-// satelliteStyle()
-// until: YYYY-MM-DD, newest capture on or before that date (city staff only, see nearmap.mjs)
-export const satelliteStyle = (maxzoom = 20, until = null) => {
-  // clone the baseStyle into a new object to we can make changes
-  let satStyle = JSON.parse(JSON.stringify(baseStyle));
-  satStyle.sources.satellite.maxzoom = maxzoom;
-  if (until) satStyle.sources.satellite.tiles = [`${window.location.origin}/nearmap/{z}/{x}/{y}?until=${until}`];
+export const createBasemapStyle = (basemap = "streets", options = {}) =>
+  buildBasemapStyle(baseStyle, { basemap, ...options });
 
-  // set the satellite layer, which is first, to visible
-  satStyle.layers[0].layout.visibility = "visible";
-  satStyle.layers[1].layout.visibility = "none";
+export const applyBasemap = (map, options = {}) =>
+  applyBasemapInPlace(map, baseStyle, options);
 
-  // run through the first 200 layers and turn them off if they're a fill
-  // or if they're a road line layer
-  // lazy hack for invisible'ing all the layers which are in the way of the satellite
-  satStyle.layers.slice(0, 200).forEach((l, i) => {
-    if (l.type === "fill" && l.id.indexOf("parcel") === -1 && l.id.indexOf("building") === -1) {
-      satStyle.layers[i].layout["visibility"] = "none";
-    }
-    if (l.type === "line" && l.id.indexOf("Road") === 0) {
-      satStyle.layers[i].layout["visibility"] = "none";
-    }
-  });
+export const satelliteStyle = (maxzoom = PUBLIC_MAX_ZOOM, until = null) =>
+  buildBasemapStyle(baseStyle, { basemap: "satellite", maxzoom, until });
 
-  // adjust colors for satellite: thin light base lines, bright selections.
-  // colors are opaque so *-opacity is the only alpha (they'd multiply otherwise)
-  const satPaint = {
-    // keeps its full width as an invisible click target; streets-sat-line below draws it
-    "streets-line": { "line-opacity": 0 },
-    "streets-highlight": {
-      "line-color": "#e879b9",
-      "line-opacity": 0.9,
-      "line-width": { stops: [[11, 2], [15, 4], [20, 20]] },
-    },
-    "streets-linked": {
-      "line-color": "#e879b9",
-      "line-opacity": 0.7,
-      "line-width": { stops: [[11, 2], [15, 4], [20, 20]] },
-    },
-    "parcel-line": {
-      "line-color": "#ffffff",
-      "line-opacity": { stops: [[14, 0], [14.1, 0.35], [18, 0.5]] },
-    },
-    "parcel-highlight": { "line-color": "#b8f04a", "line-opacity": 1 },
-    "building-fill": {
-      "fill-color": "#ff6b6b",
-      "fill-outline-color": "#ff6b6b",
-      "fill-opacity": 0.15,
-    },
-    "building-highlight": { "line-color": "#ff5a5f", "line-opacity": 1 },
-    "address-single": {
-      "circle-color": "#5ab4ff",
-      "circle-opacity": 0.95,
-      "circle-stroke-color": "#ffffff",
-      "circle-stroke-width": 1.5,
-      "circle-stroke-opacity": 0.9,
-    },
-  };
-  satStyle.layers.forEach((l) => {
-    if (satPaint[l.id]) Object.assign(l.paint, satPaint[l.id]);
-  });
-
-  // thin centerline so the road surface shows through
-  const streetsIdx = satStyle.layers.findIndex((l) => l.id === "streets-line");
-  satStyle.layers.splice(streetsIdx + 1, 0, {
-    id: "streets-sat-line",
-    type: "line",
-    source: "baseunits",
-    "source-layer": "streets",
-    minzoom: 11,
-    paint: {
-      "line-color": "#e879b9",
-      "line-opacity": 0.6,
-      "line-width": { stops: [[11, 0.5], [15, 1], [20, 5]] },
-    },
-  });
-
-  // return the object
-  return satStyle;
-};
-
-export const linenStyle = () => {
-  // clone the baseStyle into a new object to we can make changes
-  let linenStyle = JSON.parse(JSON.stringify(baseStyle));
-
-  // set the linenmap layer, which is second, to visible
-  linenStyle.layers[0].layout.visibility = "none";
-  linenStyle.layers[1].layout.visibility = "visible";
-
-  // run through the first 200 layers and turn them off if they're a fill
-  // or if they're a road line layer
-  // lazy hack for invisible'ing all the layers which are in the way of the satellite
-  linenStyle.layers.slice(0, 200).forEach((l, i) => {
-    if (l.type === "fill" && l.id.indexOf("parcel") === -1) {
-      linenStyle.layers[i].layout["visibility"] = "none";
-    }
-    if (l.type === "line" && l.id.indexOf("Road") === 0) {
-      linenStyle.layers[i].layout["visibility"] = "none";
-    }
-  });
-
-  // return the object
-  return linenStyle;
-};
-
-export const darkStyle = () => {
-  // clone the baseStyle into a new object to we can make changes
-  let darkStyle = JSON.parse(JSON.stringify(baseStyle));
-
-  // return the object
-  return darkStyle;
-}
+export const linenStyle = () =>
+  buildBasemapStyle(baseStyle, { basemap: "linen" });
