@@ -4,9 +4,11 @@
 @tailwind components;
 @tailwind utilities;
 
+html,
 body {
   font-family: "Inter", sans-serif;
   @apply min-h-screen;
+  overflow-x: clip;
 }
 
 h1,h2,h3,h4,h5,h6 {
@@ -115,4 +117,103 @@ p {
   border-radius: 2px;
   border: 1px solid #999;
   flex: none;
+}
+
+/* Mobile Map experience utilities */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (max-width: 767px) {
+  .mobile-map-shell .maplibregl-ctrl-top-right {
+    top: 52px;
+    right: 2px;
+  }
+
+  .mobile-map-shell .maplibregl-ctrl-group {
+    border-radius: 10px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    overflow: hidden;
+  }
+
+  .mobile-map-shell .maplibregl-ctrl-group button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .mobile-map-shell .maplibregl-ctrl-bottom-right {
+    bottom: 62px;
+    right: 4px;
+    z-index: 5;
+  }
+
+  .mobile-map-shell .maplibregl-ctrl-bottom-left {
+    bottom: 62px;
+    left: 4px;
+    z-index: 5;
+  }
+
+  .mobile-map-shell.has-selection .maplibregl-ctrl-bottom-right,
+  .mobile-map-shell.has-selection .maplibregl-ctrl-bottom-left {
+    bottom: 84px;
+  }
+}
+
+/* Base Units Map desktop hover tooltip */
+.bu-hover-tip {
+  pointer-events: none;
+  z-index: 15;
+}
+.bu-hover-tip .maplibregl-popup-content {
+  padding: 6px 9px;
+  border-radius: 8px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  max-width: 240px;
+}
+.bu-hover-tip .maplibregl-popup-tip {
+  display: none;
+}
+.bu-hover-tip .bu-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.2;
+}
+.bu-hover-tip .bu-tip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  flex: none;
+}
+.bu-hover-tip .bu-tip-layer {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #6b7280;
+}
+.bu-hover-tip .bu-tip-id {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #9ca3af;
+  margin-left: auto;
+}
+.bu-hover-tip .bu-tip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #111827;
+  margin-top: 2px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

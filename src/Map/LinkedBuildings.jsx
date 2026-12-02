@@ -1,59 +1,19 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import layers from "../data/layers";
-import { queryFeatures } from "@esri/arcgis-rest-feature-service";
 import {
   ArrowRightIcon,
   CaretDownIcon,
   CaretRightIcon,
   CubeIcon,
-  EnterIcon,
-  PinRightIcon,
-  SewingPinFilledIcon,
 } from "@radix-ui/react-icons";
 import { Link } from "react-router-dom";
-import { Box, Button, Flex, Text, Card, Separator } from "@radix-ui/themes";
+import { Box, Flex, Text, Card, Separator } from "@radix-ui/themes";
 import * as Collapsible from "@radix-ui/react-collapsible";
+import { formatBaseUnitId } from "../lib/baseUnits.mjs";
 
-const LinkedBuildings = ({
-  layer,
-  feature,
-}) => {
+const LinkedBuildings = ({ layer, linkedBuildings = [], loading = false }) => {
   const [open, setOpen] = useState(true);
 
-  let lyr = layers[layer];
-
-  let [loading, setLoading] = useState(true);
-
-  let [linkedBuildings, setLinkedBuildings] = useState([]);
-
-  // // Create a "collator": https://developer.mozilla.properties.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Collator/compare
-  // let collator = new Intl.Collator(undefined, {
-  //   numeric: true,
-  //   sensitivity: "base",
-  // });
-
-  useEffect(() => {
-    if (layer === "parcel") {
-      setLoading(true);
-      queryFeatures({
-        url: layers.building.endpoint,
-        where: `${layer === "parcel" ? "parcel_id" : lyr.id_column} = ${
-          layer === "parcel"
-            ? `'${feature.properties.parcel_id}'`
-            : feature.properties[lyr.id_column]
-        }`,
-        outFields: "*",
-        f: "geojson",
-      }).then((r) => {
-        setLinkedBuildings(r.features);
-        setLoading(false)
-      });
-    }
-    else {
-      setLoading(false);
-    }
-  }, [feature]);
-  
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen}>
       <Box>
@@ -61,18 +21,27 @@ const LinkedBuildings = ({
           <Flex align={"center"} gap={"2"} className="dark:text-slate-700">
             <CubeIcon />
             <Text size="2" weight={"medium"}>
-              {!loading ? 
-                `${linkedBuildings.length === 0 ? 'No' : linkedBuildings.length} buildings linked to this ${layer}`
-                : "loading ..."
-                }
+              {!loading
+                ? `${
+                    linkedBuildings.length === 0 ? "No" : linkedBuildings.length
+                  } buildings linked to this ${layer}`
+                : "loading ..."}
             </Text>
-            {linkedBuildings.length > 0 && <Collapsible.Trigger as={Button} className="ml-auto">
-              {open ? <CaretDownIcon /> : <CaretRightIcon />}
-            </Collapsible.Trigger>}
+            {linkedBuildings.length > 0 && (
+              <Collapsible.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label={open ? "Collapse linked buildings" : "Expand linked buildings"}
+                  className="ml-auto p-1.5 -mr-1.5 rounded hover:bg-black/10 active:bg-black/15"
+                >
+                  {open ? <CaretDownIcon /> : <CaretRightIcon />}
+                </button>
+              </Collapsible.Trigger>
+            )}
           </Flex>
         </Card>
 
-        {!loading && linkedBuildings && (
+        {!loading && linkedBuildings.length > 0 && (
           <Collapsible.Content>
             <Flex
               direction={"column"}
@@ -80,21 +49,25 @@ const LinkedBuildings = ({
               className="max-h-48 lg:max-h-96 overflow-auto"
             >
               {linkedBuildings.map((building, idx) => {
-                let { properties: props } = building;
+                const props = building.properties;
+                const bid = props?.building_id ?? building.id;
                 return (
-                  <div key={building.id}>
+                  <div key={bid}>
                     <Flex
-                      key={building.id}
                       direction={"row"}
                       justify={"start"}
                       align={"center"}
-                      gap="4"
+                      gap="3"
+                      className="py-1"
                     >
-                      <Text size="2" weight={"bold"} className="w-full">
-                        {props.building_id}
+                      <Text size="2" weight={"bold"} className="flex-1 min-w-0 break-words">
+                        {bid}
                       </Text>
-                      <Link to={`/map?id=${building.id}&layer=building`}>
-                      <Box
+                      <Link
+                        to={`/map?id=${encodeURIComponent(bid)}&layer=building`}
+                        className="no-underline hover:no-underline shrink-0"
+                      >
+                        <Box
                           className="rounded-full px-1"
                           style={{
                             backgroundColor: layers.building.bg_color,
@@ -107,7 +80,7 @@ const LinkedBuildings = ({
                               weight={"bold"}
                               className="text-black p-1 font-mono"
                             >
-                              #{props.building_id}
+                              {formatBaseUnitId("building", bid)}
                             </Text>
                             <ArrowRightIcon
                               height="22"

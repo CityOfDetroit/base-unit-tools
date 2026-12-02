@@ -250,7 +250,7 @@ const Geocoder = () => {
       p={{ initial: "2", sm: "2", lg: "4" }}
     >
       {/* Left Sidebar */}
-      <Flex direction="column" className="min-w-80" gap="3">
+      <Flex direction="column" className="min-w-0 sm:min-w-80" gap="3">
         <Text size="5" weight="bold" className="text-[#004445]">
           Geocoder
         </Text>
@@ -351,7 +351,13 @@ const Geocoder = () => {
       </Flex>
 
       {/* Right Column - Results */}
-      <Flex direction="column" gap="3" className="min-h-96 min-w-0 overflow-hidden">
+      <div
+        className={`flex-col gap-3 min-w-0 overflow-hidden ${
+          !isGeocoding && results.length === 0
+            ? "hidden md:flex md:min-h-96"
+            : "flex min-h-64 md:min-h-96"
+        }`}
+      >
         {isGeocoding && (
           <Progress
             progress={progress}
@@ -395,7 +401,7 @@ const Geocoder = () => {
             </Text>
           </Flex>
         )}
-      </Flex>
+      </div>
     </Grid>
   );
 };

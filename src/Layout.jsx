@@ -1,14 +1,26 @@
 // src/Layout.js
 import React from "react";
+import { useLocation } from "react-router-dom";
 import SiteFooter from "./SiteFooter";
 import SiteHeader from "./SiteHeader";
 
 const Layout = ({ children }) => {
+  const { pathname } = useLocation();
+  const isMapRoute = pathname === "/map";
+
   return (
-    <div className="min-h-screen">
+    <div
+      className={
+        isMapRoute
+          ? "h-dvh overflow-hidden flex flex-col"
+          : "min-h-screen flex flex-col"
+      }
+    >
       <SiteHeader />
+      <div className={isMapRoute ? "flex-1 min-h-0 flex flex-col" : "flex-1"}>
         {children}
-      <SiteFooter />
+      </div>
+      {!isMapRoute && <SiteFooter />}
     </div>
   );
 };

@@ -9,45 +9,58 @@ export const geocoders = {
 export const geocoderUrl = geocoders.prod
 
 const useGeocoder = (initialAddress = '') => {
-  const [address, setAddress] = useState(initialAddress);
+  const [request, setRequest] = useState({ address: initialAddress, seq: 0 });
   const [feature, setFeature] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (address) {
-      setLoading(true);
-      setError(null);
-
-      geocode({
-        endpoint: geocoderUrl,
-        singleLine: address,
-        outFields: '*'
-      })
-        .then(response => {
-          if (response.candidates && response.candidates.length > 0) {
-            setFeature(response.candidates[0]);
-          } else {
-            setFeature(null);
-            setError('No results found...')
-          }
-          setLoading(false);
-        })
-        .catch(err => {
-          setError(err);
-          setFeature(null);
-          setLoading(false);
-        });
-    } else {
+    const query = request.address?.trim();
+    if (!query) {
       setFeature(null);
+      setError(null);
+      setLoading(false);
+      return;
     }
-  }, [address]);
+
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    geocode({
+      endpoint: geocoderUrl,
+      singleLine: query,
+      outFields: '*'
+    })
+      .then(response => {
+        if (cancelled) return;
+        if (response.candidates && response.candidates.length > 0) {
+          setFeature(response.candidates[0]);
+        } else {
+          setFeature(null);
+          setError('No results found...');
+        }
+        setLoading(false);
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setError(typeof err === 'string' ? err : err?.message || 'Unable to search right now.');
+        setFeature(null);
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [request]);
 
   const changeAddress = (newAddress) => {
-    setAddress(newAddress);
+    setRequest((prev) => ({ address: newAddress, seq: prev.seq + 1 }));
   };
 
-  return { address, feature, loading, error, changeAddress };
+  const clearError = () => setError(null);
+
+  return { address: request.address, feature, loading, error, changeAddress, clearError };
 };
 
 export default useGeocoder;

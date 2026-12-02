@@ -97,7 +97,7 @@ const BaseUnitPage = () => {
   if (!layer || !info) {
     return (
       <div className="bg-gray-100 dark:bg-gray-800">
-        <Container size="2" className="min-h-96 py-6">
+        <Container size="2" className="min-h-96 py-6 px-4">
           <Heading size="6">Base unit not found</Heading>
           <Text as="p" size="2" mt="2">
             <Link to="/">Return to homepage</Link>
@@ -109,13 +109,13 @@ const BaseUnitPage = () => {
 
   return (
     <div className="bg-gray-100 dark:bg-gray-800">
-      <Container size="2" className="min-h-96 py-6">
+      <Container size="2" className="min-h-96 py-6 px-4">
         <Heading size="6" className="cod-style" mb="6">
           {info.title}
         </Heading>
 
         {MdxContent && (
-          <Box mb="5" className="mdx-content text-sm [&_h1]:text-xl [&_h1]:font-bold [&_h1]:mb-3 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-2 [&_p]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-2 [&_li]:mb-1 [&_code]:bg-gray-100 [&_code]:px-1 [&_code]:rounded [&_a]:text-blue-600 [&_a]:underline [&_table]:w-full [&_table]:border-collapse [&_table]:my-3 [&_th]:text-left [&_th]:p-2 [&_th]:bg-gray-100 [&_th]:border [&_th]:border-gray-300 [&_td]:p-2 [&_td]:border [&_td]:border-gray-300 [&_strong]:font-semibold">
+          <Box mb="5" className="mdx-content overflow-x-auto text-sm [&_h1]:text-xl [&_h1]:font-bold [&_h1]:mb-3 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:mt-4 [&_h2]:mb-2 [&_p]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-2 [&_li]:mb-1 [&_code]:bg-gray-100 [&_code]:px-1 [&_code]:rounded [&_a]:text-blue-600 [&_a]:underline [&_table]:w-full [&_table]:border-collapse [&_table]:my-3 [&_th]:text-left [&_th]:p-2 [&_th]:bg-gray-100 [&_th]:border [&_th]:border-gray-300 [&_td]:p-2 [&_td]:border [&_td]:border-gray-300 [&_strong]:font-semibold">
             <MdxContent />
           </Box>
         )}
@@ -123,14 +123,14 @@ const BaseUnitPage = () => {
         <Box mb="5">
           <Heading size="4" mb="3">Current count</Heading>
           <Card size="2">
-            <Flex direction="row" align="center" justify="between">
+            <Flex direction="row" align="center" justify="between" wrap="wrap" gap="3">
               <Flex direction="column" gap="1">
-                <Text size="8" weight="bold" style={{ color: layer.color }}>
+                <Text size="8" weight="bold" className="tabular-nums" style={{ color: layer.color }}>
                   {countLoading ? "—" : count?.toLocaleString()}
                 </Text>
                 <Text size="2" color="gray">{layer.name} in Detroit</Text>
               </Flex>
-              <Flex direction="column" gap="2" align="end">
+              <Flex direction="column" gap="2" align={{ initial: "start", sm: "end" }}>
                 <Link to={`/map?layer=${unit}`}>
                   <Text size="2" color="blue">Explore on map →</Text>
                 </Link>

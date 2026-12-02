@@ -1,18 +1,26 @@
 import {
   AspectRatioIcon,
+  CheckCircledIcon,
+  CheckIcon,
+  CopyIcon,
+  Cross2Icon,
   CubeIcon,
   DoubleArrowRightIcon,
+  Link1Icon,
   SewingPinIcon,
 } from "@radix-ui/react-icons";
-import { Box, Card, Flex, Inset, Text } from "@radix-ui/themes";
-import React from "react";
+import { Flex, Spinner, Text, Tooltip } from "@radix-ui/themes";
+import React, { useState } from "react";
 import layers from "../data/layers";
+import {
+  buildFeatureWhere,
+  formatBaseUnitId,
+  formatBaseUnitTitle,
+} from "../lib/baseUnits.mjs";
 import Address from "./Address";
 import Building from "./Building";
 import Parcel from "./Parcel";
 import Street from "./Street";
-import { DataSource, FeatureLink } from "../components/CardLink";
-import { Link } from "react-router-dom";
 import IssueReporter from "./IssueReporter";
 
 export const icons = {
@@ -22,83 +30,163 @@ export const icons = {
   street: <DoubleArrowRightIcon style={{ height: 22, width: 22 }} />,
 };
 
-const FeatureTable = ({ layer, loading, feature, refetch }) => {
+export const getFeatureTitle = formatBaseUnitTitle;
+
+const FeatureTable = ({
+  layer,
+  loading,
+  feature,
+  refetch,
+  onClear,
+  showClear = false,
+}) => {
+  const [copiedId, setCopiedId] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
   let lyr = layers[layer];
 
   if (!lyr) {
-    return;
+    return null;
   }
 
-  let dataSourceUrl =
-    (lyr?.endpoint) +
-    `/query?where=${lyr.id_column}='${
-      feature?.properties[lyr.id_column]
-    }'&outFields=*&f=html`;
+  const rawId = feature?.properties?.[lyr.id_column];
+  const featureId = formatBaseUnitId(layer, rawId);
+  const title = formatBaseUnitTitle(feature, layer);
+  const isDarkBadge = layer === "street";
 
-  let featureId = `${lyr.name === 'parcels' ? `` : `#`}${feature?.properties[lyr.id_column]}`;
+  const dataSourceUrl =
+    rawId !== undefined && rawId !== null
+      ? `${lyr.endpoint}/query?where=${encodeURIComponent(
+          buildFeatureWhere(layer, rawId, lyr.id_column)
+        )}&outFields=*&f=html`
+      : lyr.endpoint;
+
+  const permalinkPath = `/map?id=${encodeURIComponent(rawId ?? "")}&layer=${layer}`;
+
+  const copyText = (text, setFlag) => {
+    if (!text) return;
+    navigator.clipboard
+      ?.writeText(String(text))
+      .then(() => {
+        setFlag(true);
+        setTimeout(() => setFlag(false), 1600);
+      })
+      .catch(() => {});
+  };
 
   return (
-    <Flex direction={"column"}>
-      <Card
-        className="dark:text-gray-800"
-        style={{ backgroundColor: lyr?.bg_color, color: lyr?.text_color }}
-      >
-        <Flex align={"center"} justify={"start"}>
-          <Box className="text-xl" mr={"3"}>
-            {icons[layer]}
-          </Box>
-          {feature && (
-            <Flex className="text-sm w-full" direction={"column"} align={"start"} >
-              <Flex align="center" justify={"between"} className="w-full">
-                <Text size={"2"} weight={"bold"}>
+    <>
+      <div className="sticky top-0 z-10 -mx-3 px-4 pt-1.5 pb-2.5 md:pt-3 md:pb-2.5 bg-white border-b border-gray-200 text-gray-900">
+        <Flex align={"center"} justify={"start"} gap={"3"}>
+          <div
+            className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: lyr.bg_color,
+              color: isDarkBadge ? "#ffffff" : "#111827",
+            }}
+          >
+            {loading ? <Spinner size="2" /> : icons[layer]}
+          </div>
+          {feature ? (
+            <Flex className="w-full min-w-0" direction={"column"} align={"start"} gap="0">
+              <Flex align="center" justify={"between"} gap="2" className="w-full">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
                   {lyr.label}
-                </Text>
-                <Box className="rounded-full py-1 px-2" style={{backgroundColor: lyr.bg_color}}>
-                <Text size={"2"} className="font-mono" weight={"bold"}>
-                  {loading
-                    ? `loading ...`
-                    : featureId}
-                </Text>
-                    </Box>
+                </span>
+                <Flex align="center" gap="1" className="shrink-0">
+                  {rawId !== undefined && rawId !== null && (
+                    <Tooltip content={copiedId ? "Copied!" : "Copy ID"}>
+                      <button
+                        type="button"
+                        onClick={() => copyText(rawId, setCopiedId)}
+                        className="inline-flex items-center gap-1 rounded-md py-0.5 px-2 font-mono text-xs font-semibold bg-gray-100 hover:bg-gray-200/80 text-gray-800 cursor-pointer transition-colors"
+                      >
+                        <span>{loading ? "loading ..." : featureId}</span>
+                        {copiedId ? (
+                          <CheckIcon width="12" height="12" className="text-emerald-600" />
+                        ) : (
+                          <CopyIcon width="11" height="11" className="text-gray-400" />
+                        )}
+                      </button>
+                    </Tooltip>
+                  )}
+                  {showClear && onClear && (
+                    <Tooltip content="Clear selection">
+                      <button
+                        type="button"
+                        onClick={onClear}
+                        aria-label="Clear selection"
+                        className="p-1 rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
+                      >
+                        <Cross2Icon width="14" height="14" />
+                      </button>
+                    </Tooltip>
+                  )}
+                </Flex>
               </Flex>
-              {!loading && lyr.label_column && (
-                <Text size={"3"} weight="medium">
-                  {feature.properties[lyr.label_column]}
-                </Text>
+              {!loading && title && (
+                <div className="text-base font-bold text-gray-900 leading-snug break-words mt-0.5">
+                  {title}
+                </div>
               )}
             </Flex>
-          )}
-          {!feature && (
-            <Text size={"2"}>
-              {layer === "address"
-                ? `Search for an address.`
-                : `Select a ${layer} on the map, or search for an address.`}
+          ) : (
+            <Text size={"2"} className="text-gray-600">
+              {loading
+                ? `Loading ${lyr.singular}...`
+                : layer === "address"
+                  ? "Search for an address."
+                  : `Select a ${layer} on the map, or search for an address.`}
             </Text>
           )}
         </Flex>
-        <Inset>
-          <Flex justify={"end"} gap={"4"} p={"1"} mt="3">
-            {feature && (
-              <FeatureLink
-                url={`/map?id=${
-                  feature?.properties[lyr.id_column]
-                }&layer=${layer}`}
-              />
-            )}
-            <DataSource url={dataSourceUrl} />
-            {feature && <IssueReporter feature={feature} layer={layer} />}
-          </Flex>
-        </Inset>
-      </Card>
+
+        {feature && (
+          <div className="mt-2.5 pt-2 border-t border-gray-100 flex items-center justify-between flex-wrap gap-2 text-gray-600">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(`${window.location.origin}${permalinkPath}`, setCopiedLink)
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 cursor-pointer transition-opacity"
+              >
+                {copiedLink ? (
+                  <>
+                    <CheckIcon width="12" height="12" className="text-emerald-600" />
+                    <span>copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Link1Icon width="12" height="12" />
+                    <span>permalink</span>
+                  </>
+                )}
+              </button>
+              <a
+                href={dataSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 no-underline hover:no-underline transition-opacity"
+                style={{ color: "inherit" }}
+              >
+                <CheckCircledIcon width="12" height="12" />
+                <span>source</span>
+              </a>
+            </div>
+            <IssueReporter feature={feature} layer={layer} />
+          </div>
+        )}
+      </div>
+
       {feature && (
         <Flex
           align={"start"}
           justify={"between"}
           direction={"column"}
-          p={"2"}
-          mt={"2"}
+          px={"2"}
+          pb={"1"}
           gap={"3"}
-          className=""
         >
           {layer === "parcel" && <Parcel parcel={feature} loading={loading} />}
           {layer === "street" && <Street street={feature} />}
@@ -106,7 +194,7 @@ const FeatureTable = ({ layer, loading, feature, refetch }) => {
           {layer === "address" && <Address address={feature} />}
         </Flex>
       )}
-    </Flex>
+    </>
   );
 };
 
