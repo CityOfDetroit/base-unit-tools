@@ -32,6 +32,68 @@ export const icons = {
 
 export const getFeatureTitle = formatBaseUnitTitle;
 
+export const FeatureActions = ({ feature, layer, className = "" }) => {
+  const [copiedLink, setCopiedLink] = useState(false);
+  const lyr = layers[layer];
+  if (!lyr || !feature) return null;
+
+  const rawId = feature?.properties?.[lyr.id_column];
+  const dataSourceUrl =
+    rawId !== undefined && rawId !== null
+      ? `${lyr.endpoint}/query?where=${encodeURIComponent(
+          buildFeatureWhere(layer, rawId, lyr.id_column)
+        )}&outFields=*&f=html`
+      : lyr.endpoint;
+  const permalinkPath = `/map?id=${encodeURIComponent(rawId ?? "")}&layer=${layer}`;
+
+  const copyLink = () => {
+    navigator.clipboard
+      ?.writeText(`${window.location.origin}${permalinkPath}`)
+      .then(() => {
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 1600);
+      })
+      .catch(() => {});
+  };
+
+  return (
+    <div
+      className={`flex items-center justify-between flex-wrap gap-2 text-gray-600 ${className}`}
+    >
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={copyLink}
+          className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 cursor-pointer transition-opacity"
+        >
+          {copiedLink ? (
+            <>
+              <CheckIcon width="12" height="12" className="text-emerald-600" />
+              <span>copied</span>
+            </>
+          ) : (
+            <>
+              <Link1Icon width="12" height="12" />
+              <span>permalink</span>
+            </>
+          )}
+        </button>
+        <a
+          href={dataSourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 no-underline hover:no-underline transition-opacity"
+          style={{ color: "inherit" }}
+        >
+          <CheckCircledIcon width="12" height="12" />
+          <span>source</span>
+        </a>
+      </div>
+      <IssueReporter feature={feature} layer={layer} />
+    </div>
+  );
+};
+
 const FeatureTable = ({
   layer,
   loading,
@@ -39,9 +101,9 @@ const FeatureTable = ({
   refetch,
   onClear,
   showClear = false,
+  showHeaderActions = true,
 }) => {
   const [copiedId, setCopiedId] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
 
   let lyr = layers[layer];
 
@@ -53,15 +115,6 @@ const FeatureTable = ({
   const featureId = formatBaseUnitId(layer, rawId);
   const title = formatBaseUnitTitle(feature, layer);
   const isDarkBadge = layer === "street";
-
-  const dataSourceUrl =
-    rawId !== undefined && rawId !== null
-      ? `${lyr.endpoint}/query?where=${encodeURIComponent(
-          buildFeatureWhere(layer, rawId, lyr.id_column)
-        )}&outFields=*&f=html`
-      : lyr.endpoint;
-
-  const permalinkPath = `/map?id=${encodeURIComponent(rawId ?? "")}&layer=${layer}`;
 
   const copyText = (text, setFlag) => {
     if (!text) return;
@@ -76,7 +129,7 @@ const FeatureTable = ({
 
   return (
     <>
-      <div className="sticky top-0 z-10 -mx-3 px-4 pt-1.5 pb-2.5 md:pt-3 md:pb-2.5 bg-white border-b border-gray-200 text-gray-900">
+      <div className="sticky top-0 z-10 -mx-3 px-4 pt-1.5 pb-2 md:pt-3 md:pb-2.5 bg-white border-b border-gray-200 text-gray-900">
         <Flex align={"center"} justify={"start"} gap={"3"}>
           <div
             className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
@@ -141,41 +194,12 @@ const FeatureTable = ({
           )}
         </Flex>
 
-        {feature && (
-          <div className="mt-2.5 pt-2 border-t border-gray-100 flex items-center justify-between flex-wrap gap-2 text-gray-600">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  copyText(`${window.location.origin}${permalinkPath}`, setCopiedLink)
-                }
-                className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 cursor-pointer transition-opacity"
-              >
-                {copiedLink ? (
-                  <>
-                    <CheckIcon width="12" height="12" className="text-emerald-600" />
-                    <span>copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Link1Icon width="12" height="12" />
-                    <span>permalink</span>
-                  </>
-                )}
-              </button>
-              <a
-                href={dataSourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 no-underline hover:no-underline transition-opacity"
-                style={{ color: "inherit" }}
-              >
-                <CheckCircledIcon width="12" height="12" />
-                <span>source</span>
-              </a>
-            </div>
-            <IssueReporter feature={feature} layer={layer} />
-          </div>
+        {feature && showHeaderActions && (
+          <FeatureActions
+            feature={feature}
+            layer={layer}
+            className="mt-2.5 pt-2 border-t border-gray-100"
+          />
         )}
       </div>
 

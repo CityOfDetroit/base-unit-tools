@@ -4,7 +4,7 @@ import layers from "../data/layers";
 import useBaseFeature from "../hooks/useBaseFeature";
 import useGeocoder from "../hooks/useGeocoder";
 import { formatBaseUnitTitle } from "../lib/baseUnits.mjs";
-import FeatureTable from "./FeatureTable";
+import FeatureTable, { FeatureActions } from "./FeatureTable";
 import LinkedAddresses from "./LinkedAddresses";
 import LinkedBuildings from "./LinkedBuildings";
 import RelatedLinks from "./RelatedLinks";
@@ -307,6 +307,7 @@ const BaseUnitsMap = () => {
           refetch: handleFeatureRefetch,
           onClear: handleClearSelection,
           showClear: isDesktop,
+          showHeaderActions: isDesktop,
         }}
       />
       {feature && layer === "parcel" && (
@@ -322,6 +323,13 @@ const BaseUnitsMap = () => {
           layer={layer}
           linkedAddresses={linkedAddresses}
           loading={linkedLoading}
+        />
+      )}
+      {feature && !isDesktop && (
+        <FeatureActions
+          feature={feature}
+          layer={layer}
+          className="mt-1 pt-2.5 border-t border-gray-200 px-1"
         />
       )}
     </>
