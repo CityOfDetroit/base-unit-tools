@@ -4,6 +4,8 @@ import layers from "../data/layers";
 import useBaseFeature from "../hooks/useBaseFeature";
 import useGeocoder from "../hooks/useGeocoder";
 import { formatBaseUnitTitle } from "../lib/baseUnits.mjs";
+import { resolveMapGeocodeResult } from "../lib/geocoder.mjs";
+import ApproximateLocationBanner from "./ApproximateLocationBanner";
 import FeatureTable, { FeatureActions } from "./FeatureTable";
 import LinkedAddresses from "./LinkedAddresses";
 import LinkedBuildings from "./LinkedBuildings";
@@ -153,12 +155,18 @@ const BaseUnitsMap = () => {
   } = useBaseFeature(params?.get("id"), layer, { includeLinked: true });
 
   const {
+    address: geocodedAddress,
     feature: geocodedFeature,
     loading: geocodeLoading,
     error: geocodeError,
     changeAddress: geocodeRefetch,
     clearError: clearGeocodeError,
   } = useGeocoder();
+
+  // Street-centerline / approximate geocode fallback (no pin, no selected feature)
+  const [approximateTarget, setApproximateTarget] = useState(null);
+  const [approximateBanner, setApproximateBanner] = useState(null);
+  const approxSeqRef = useRef(0);
 
   const paramId = params?.get("id");
   const paramLayer = params?.get("layer");
@@ -176,35 +184,56 @@ const BaseUnitsMap = () => {
     }
   }, [paramId, paramLayer]);
 
-  // update the feature when the geocoded feature changes
+  // Clear approximate banner if a subsequent geocode search fails
   useEffect(() => {
-    if (geocodedFeature) {
-      setStreetview(false);
-      const targetLayer =
-        layer === "parcel" && geocodedFeature.attributes["parcel_id"]
-          ? "parcel"
-          : layers[layer] && geocodedFeature.attributes[layers[layer].id_column]
-          ? layer
-          : "parcel";
-      const nextId =
-        targetLayer === "parcel"
-          ? geocodedFeature.attributes["parcel_id"]
-          : geocodedFeature.attributes[layers[targetLayer].id_column];
+    if (geocodeError) {
+      setApproximateBanner(null);
+    }
+  }, [geocodeError]);
+
+  // update the feature (or zoom to approximate centerline area) when the geocoded feature changes
+  useEffect(() => {
+    if (!geocodedFeature) return;
+
+    setStreetview(false);
+    const resolved = resolveMapGeocodeResult(geocodedFeature, layer, layers);
+
+    if (resolved.kind === "exact") {
+      setApproximateBanner(null);
       const newParams = new URLSearchParams(params);
-      if (nextId) {
-        newParams.set("id", nextId);
-        newParams.set("layer", targetLayer);
-        setParams(newParams);
-      }
+      newParams.set("id", resolved.id);
+      newParams.set("layer", resolved.layer);
+      setParams(newParams);
       if (!isDesktop) {
         setSheetSnap("half");
       }
+      return;
+    }
+
+    if (resolved.kind === "approximate") {
+      nullify();
+      if (params.has("id")) {
+        const newParams = new URLSearchParams(params);
+        newParams.delete("id");
+        setParams(newParams);
+      }
+      if (!isDesktop) {
+        setSheetSnap("collapsed");
+      }
+      const seq = ++approxSeqRef.current;
+      setApproximateTarget({ ...resolved, seq });
+      setApproximateBanner({
+        query: geocodedAddress,
+        matchedAddress: resolved.matchedAddress,
+        addrType: resolved.addrType,
+      });
     }
   }, [geocodedFeature]);
 
   // sync params and record recent lookup when the feature changes
   useEffect(() => {
     if (feature) {
+      setApproximateBanner(null);
       const lyr = layers[layer];
       const idVal = feature?.properties ? feature.properties[lyr?.id_column] : null;
       if (idVal !== null && idVal !== undefined) {
@@ -291,6 +320,7 @@ const BaseUnitsMap = () => {
 
   // Wrapper around map-click refetch so mobile bottom sheet opens immediately on tap
   const handleFeatureRefetch = (newId, newLayer) => {
+    setApproximateBanner(null);
     refetch(newId, newLayer);
     if (!isDesktop && newId) {
       setSheetSnap("half");
@@ -517,6 +547,16 @@ const BaseUnitsMap = () => {
                   } ${feature || loading ? "has-selection" : ""}`
             }
           >
+            {isDesktop && approximateBanner && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-6rem)] pointer-events-none">
+                <ApproximateLocationBanner
+                  match={approximateBanner}
+                  onDismiss={() => setApproximateBanner(null)}
+                  className="pointer-events-auto"
+                />
+              </div>
+            )}
+
             {!isDesktop && (
               <MobileMapControls
                 {...{
@@ -535,6 +575,8 @@ const BaseUnitsMap = () => {
                   until: pickedUntil,
                   setUntil,
                   canPickDate: isCityEmployee,
+                  approximateBanner,
+                  onDismissApproximateBanner: () => setApproximateBanner(null),
                 }}
               />
             )}
@@ -555,7 +597,7 @@ const BaseUnitsMap = () => {
                 showSvPoints,
                 centerOnCameraTrigger,
                 mapCenterRef,
-                geocodedFeature,
+                approximateTarget,
                 mode,
                 setCaptureDates,
                 pickedUntil,

@@ -9,6 +9,7 @@ import {
   MagnifyingGlassIcon,
 } from "@radix-ui/react-icons";
 import MapGeocoder from "./MapGeocoder";
+import ApproximateLocationBanner from "./ApproximateLocationBanner";
 import layers from "../data/layers";
 import { suppressNextGhostClick } from "../lib/touchGhostClick.mjs";
 
@@ -49,6 +50,8 @@ const MobileMapControls = ({
   until,
   setUntil,
   canPickDate,
+  approximateBanner,
+  onDismissApproximateBanner,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -241,6 +244,16 @@ const MobileMapControls = ({
             </span>
           )
         )}
+        </div>
+      )}
+
+      {approximateBanner && !showFullSearch && (
+        <div className="pr-11 flex justify-start pointer-events-none">
+          <ApproximateLocationBanner
+            match={approximateBanner}
+            onDismiss={onDismissApproximateBanner}
+            className="pointer-events-auto"
+          />
         </div>
       )}
     </div>

@@ -69,7 +69,7 @@ const MapComponent = ({
   followCamera = true,
   centerOnCameraTrigger = 0,
   mapCenterRef,
-  geocodedFeature,
+  approximateTarget = null,
   mode = "all",
   // Nearmap capture dates at the map center go up to the top bar; pickedUntil comes back down
   setCaptureDates,
@@ -98,6 +98,7 @@ const MapComponent = ({
   const mobileSheetOpenRef = useRef(mobileSheetOpen);
   mobileSheetOpenRef.current = mobileSheetOpen;
   const lastFollowedImageIdRef = useRef(null);
+  const lastApproximateSeqRef = useRef(null);
   const lastPointerDownOnCanvasRef = useRef(false);
   const { token, isCityEmployee } = useAuth();
   const tokenRef = useRef(token);
@@ -587,18 +588,44 @@ const MapComponent = ({
         padding: getMobileCameraPadding(),
       });
     }
+  }, [feature, mapLoaded]);
 
-    if (mapInstance.current && !feature && geocodedFeature) {
-      mapInstance.current.easeTo({
-        center: [
-          geocodedFeature?.location?.x,
-          geocodedFeature?.location?.y,
-        ],
-        zoom: 17.51,
-        padding: getMobileCameraPadding(),
+  // Zoom to the approximate street-centerline area without dropping a pin or selecting a feature
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!map || !mapLoaded || !approximateTarget) return;
+    if (lastApproximateSeqRef.current === approximateTarget.seq) return;
+    lastApproximateSeqRef.current = approximateTarget.seq;
+
+    const h = mapRef.current?.clientHeight || 0;
+    const w = mapRef.current?.clientWidth || 0;
+    const rawPadding = isMobileRef.current
+      ? { top: 108, bottom: 72, left: 24, right: 24 }
+      : { top: 64, bottom: 32, left: 32, right: 32 };
+    const maxV = Math.max(0, Math.floor(h * 0.35));
+    const maxH = Math.max(0, Math.floor(w * 0.25));
+    const padding = {
+      top: Math.min(rawPadding.top, maxV),
+      bottom: Math.min(rawPadding.bottom, maxV),
+      left: Math.min(rawPadding.left, maxH),
+      right: Math.min(rawPadding.right, maxH),
+    };
+
+    if (approximateTarget.bounds) {
+      map.fitBounds(approximateTarget.bounds, {
+        padding,
+        maxZoom: approximateTarget.zoom || 16,
+        essential: true,
+      });
+    } else if (approximateTarget.location) {
+      map.easeTo({
+        center: approximateTarget.location,
+        zoom: approximateTarget.zoom || 16,
+        padding,
+        essential: true,
       });
     }
-  }, [feature, geocodedFeature, mapLoaded]);
+  }, [approximateTarget, mapLoaded]);
 
   useEffect(() => {
     if (mapInstance.current && linkedAddresses.length > 0 && mapLoaded && layers[layer]) {
