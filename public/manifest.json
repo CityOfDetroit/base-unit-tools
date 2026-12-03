@@ -78,6 +78,6 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#004445",
+  "theme_color": "#e5e7eb",
   "background_color": "#ffffff"
 }

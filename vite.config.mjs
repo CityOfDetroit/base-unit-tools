@@ -24,6 +24,7 @@ export default defineConfig({
           'index.html',
           'manifest.json',
           'favicon.ico',
+          'apple-touch-icon.png',
           'logo*.png',
           'assets/index-*.{js,css}',
         ],
