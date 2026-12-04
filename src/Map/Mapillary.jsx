@@ -276,7 +276,7 @@ const Mapillary = ({
     const markerComponent = viewer.getComponent("marker");
     markerComponent.remove(["default-id"]);
 
-    if (feature) {
+    if (feature?.geometry) {
       const coords = centroid(feature).geometry.coordinates;
       const defaultMarker = new SimpleMarker(
         "default-id",
@@ -297,7 +297,7 @@ const Mapillary = ({
   // Aim viewer camera toward the currently selected feature
   const aimAtFeature = useCallback((img, targetFeature) => {
     const mly = viewerRef.current;
-    if (!mly || !img || !targetFeature) return;
+    if (!mly || !img || !targetFeature?.geometry) return;
     const imageCoords = getImageCoords(img);
     const featureCentroid = centroid(targetFeature)?.geometry?.coordinates;
     const lookCenter = computeLookCenter(img, imageCoords, featureCentroid);
@@ -351,7 +351,7 @@ const Mapillary = ({
 
   // Filter nearby panoramas by capture date when svImages or feature changes
   useEffect(() => {
-    const anchorCoords = feature
+    const anchorCoords = feature?.geometry
       ? centroid(feature).geometry.coordinates
       : mapCenterRef?.current;
 

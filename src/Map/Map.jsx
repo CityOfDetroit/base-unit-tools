@@ -573,6 +573,8 @@ const MapComponent = ({
       ];
       mapInstance.current.setFilter(currentLyr.highlight, filter);
 
+      // some address points come back with null geometry; keep the selection, skip the camera move
+      if (!feature.geometry) return;
       const center = centroid(feature).geometry.coordinates;
       let zoom = mapInstance.current.getZoom();
       if (streetview && zoom < 17.5) {
@@ -669,7 +671,7 @@ const MapComponent = ({
         let filter = [
           "==",
           filterProp,
-          feature.properties[lyr.id_column],
+          feature.properties[lyr.id_column] ?? "",
         ];
 
         mapInstance.current.setFilter(lyr.link, filter);
